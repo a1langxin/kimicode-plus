@@ -10,6 +10,7 @@ import (
 )
 
 type Event struct {
+	weight   int    // private retention accounting; never sent to readers
 	Sequence int64  `json:"sequence"`
 	Scope    string `json:"scope"`
 	Value    any    `json:"value"`
@@ -23,13 +24,17 @@ type EventPage struct {
 }
 
 type EventBus struct {
-	mu     sync.Mutex
-	bootID string
-	next   int64
-	events []Event
-	notify chan struct{}
-	closed chan struct{}
-	once   sync.Once
+	bytes        [2]int
+	lost         map[string]int64
+	floor        int64
+	recoverViews func(*EventPage, int64, map[string]bool)
+	mu           sync.Mutex
+	bootID       string
+	next         int64
+	events       []Event
+	notify       chan struct{}
+	closed       chan struct{}
+	once         sync.Once
 }
 
 func newEventBusBootID() string {
@@ -63,15 +68,12 @@ func (b *EventBus) Close() {
 // a statement, so the return value is optional; an activity event that must name
 // its own sequence uses it.
 func (b *EventBus) Publish(scope string, value any) int64 {
+	weight := 64 + len(scope) + eventWeight(value)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.next++
 	sequence := b.next
-	b.events = append(b.events, Event{Sequence: sequence, Scope: scope, Value: value})
-	if len(b.events) > 2000 {
-		copy(b.events, b.events[len(b.events)-2000:])
-		b.events = b.events[:2000]
-	}
+	b.retain(Event{Sequence: sequence, Scope: scope, Value: value, weight: weight})
 	close(b.notify)
 	b.notify = make(chan struct{})
 	return sequence
@@ -85,22 +87,23 @@ func (b *EventBus) Poll(ctx context.Context, after int64, scopes []string, wait 
 	var timer *time.Timer
 	for {
 		b.mu.Lock()
-		oldest := b.next - int64(len(b.events)) + 1
 		if after < 0 {
 			after = b.next
 		}
-		page := EventPage{Events: []Event{}, Next: min(after, b.next), Reset: after < oldest-1 || after > b.next, BootID: b.bootID}
-		// Ring entries have contiguous sequences, so skip the prefix already read.
-		start := max(0, min(after, b.next)-oldest+1)
-		for _, event := range b.events[start:] {
-			if allowed[event.Scope] {
-				page.Events = append(page.Events, event)
-			}
-			page.Next = event.Sequence
-		}
+		page := b.pageLocked(after, allowed)
+		// If scope bookkeeping itself rolled over, consult active session
+		// sequences before signaling loss. An unrelated session can be idle.
+		checkViews := page.Reset || after < b.floor
 		notify := b.notify
 		closed := b.closed
 		b.mu.Unlock()
+		if checkViews {
+			if b.recoverViews != nil {
+				b.recoverViews(&page, after, allowed)
+			} else {
+				page.Reset = true
+			}
+		}
 		if len(page.Events) > 0 || page.Reset || wait <= 0 {
 			return page
 		}

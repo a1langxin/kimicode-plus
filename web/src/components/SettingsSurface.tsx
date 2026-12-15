@@ -181,6 +181,7 @@ export function SettingsWindow({
 }
 
 type AttachStatus = WindowsAttachReport & {
+  windowsResident?: { configured: boolean; recovery: boolean; memory: boolean; daily: boolean };
   platform?: string;
   autoAttachKind?: string;
   host: {
@@ -1133,14 +1134,20 @@ function DiagnosticsSection({
     return () => window.removeEventListener("ekd:attach-changed", onAttachChanged);
   }, [reload]);
 
-  async function toggle(next: boolean) {
+  async function toggle(next: boolean, option?: "memory" | "recovery") {
     setBusy(true);
     setError("");
     try {
-      await host.request(next ? "attach.enable" : "attach.disable", next ? { allowDailyInstance: consent } : {});
+      if (option) {
+        await host.request("attach.enable", { residentOption: option, enabled: next });
+      } else {
+        await host.request(next ? "attach.enable" : "attach.disable", next ? { allowDailyInstance: consent } : {});
+        setConsent(false);
+      }
       await reload();
       window.dispatchEvent(new CustomEvent("ekd:attach-changed", { detail: { source: "diagnostics" } }));
     } catch (cause) {
+      await reload();
       setError(errorText(cause));
     } finally {
       setBusy(false);
@@ -1221,6 +1228,8 @@ function DiagnosticsSection({
             {status.available
               ? (status.agent.needsMigration
                 ? "当前使用旧版自动接入。请关闭后重新开启，启用登录常驻。"
+                : status.windowsResident
+                  ? (status.agent.enabled ? "登录 Windows 时启动本地修改版。关闭会一并停用自动恢复，当前核心继续运行。" : "开启后，登录 Windows 时启动本地修改版，同时开启异常退出自动恢复。")
                 : (!isWindowsLauncher && status.agent.enabled
                   ? "开启后，登录系统时会启动增强核心。关闭后仅停用下次开机自动接入，当前运行中的核心会平滑接管并保持连接。"
                   : "开启后，登录系统时会启动增强核心。像平常一样打开 Kimi Code 即可自动接入。"))
@@ -1231,10 +1240,30 @@ function DiagnosticsSection({
           label="随 Kimi Code 启动自动接入"
           hideLabel
           checked={status.agent.enabled}
-          disabled={busy || !status.available}
+          disabled={busy || !status.available || Boolean(status.windowsResident?.daily && !status.agent.enabled && !consent)}
           onChange={value => void toggle(value)}
         />
       </div>
+      {status.windowsResident ? <>
+        <div className="ekds-row">
+          <span className="ekds-row-label">
+            <strong>增强核心异常退出后自动恢复</strong>
+            <small>{status.windowsResident.configured
+              ? "每分钟检查一次。正常退出后暂停到下次登录或手动启动。强制结束会触发恢复。"
+              : "请先用本地修改版开启自动接入。恢复只重启增强核心，不会重新发送消息。"}</small>
+          </span>
+          <Toggle label="增强核心异常退出后自动恢复" hideLabel checked={status.windowsResident.recovery}
+            disabled={busy || !status.available || !status.windowsResident.configured} onChange={value => void toggle(value, "recovery")} />
+        </div>
+        <div className="ekds-row">
+          <span className="ekds-row-label">
+            <strong>内存保护</strong>
+            <small>增强核心的内存软目标为 768 MiB，保留更低的环境设置。立即生效，手动启动也适用。</small>
+          </span>
+          <Toggle label="内存保护" hideLabel checked={status.windowsResident.memory}
+            disabled={busy || !status.available} onChange={value => void toggle(value, "memory")} />
+        </div>
+      </> : null}
       {status.platform === "darwin" && status.agent.launcherPath ? <div className="ekds-row">
         <span className="ekds-row-label">
           <strong>手动启动入口</strong>
@@ -1243,7 +1272,7 @@ function DiagnosticsSection({
         <span className="ekds-state is-ready">已就绪</span>
       </div> : null}
       {status.agent.legacyCorePresent ? <p className="ekds-note">检测到手工配置的旧核心登录项。如需迁移，请先开启产品的自动接入，再停用旧手工项。产品常驻核心会在已有核心退出后接管。</p> : null}
-      {daily && !status.agent.enabled ? <div className="ekds-row">
+      {(daily || status.windowsResident?.daily) && !status.agent.enabled ? <div className="ekds-row">
         <span className="ekds-row-label">
           <strong>接入日常客户端</strong>
           <small>当前检测到的是你正在使用的客户端。接入会改变它的界面，需要你明确同意。</small>

@@ -1,3 +1,6 @@
+web/** text=auto eol=lf
+internal/desktop/assets/*.js text eol=lf
+internal/webassets/dist/** -text
 plugins/** text=auto eol=lf
 plugins/monitor-src/vendor/** text eol=lf
 plugins/monitor-src/patches/*.patch text eol=lf

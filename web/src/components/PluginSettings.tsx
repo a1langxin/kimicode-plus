@@ -1703,6 +1703,9 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
           : " macOS 登录后自动接入"}
         。如果不开启，Kimi Code 重启后，定时任务要等您手动重新接入才会运行。
       </p>
+      {autoAttachPrompt.platform === "windows" ? <p className="plugin-modal-desc">
+        本地修改版会同时开启增强核心异常退出自动恢复，每分钟检查一次。可在「状态与诊断」单独关闭。
+      </p> : null}
       {autoAttachPrompt.dailyInstance ? (
         <label className="capability-choice">
           <input

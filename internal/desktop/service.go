@@ -49,6 +49,9 @@ type AddonFeatureState struct {
 type cachedSession struct {
 	session                 NativeSession
 	turns                   []NativeTurn
+	// Used only by the event publisher while holding NativeService.mu.
+	projections             []turnProjection
+	viewSequence            int64
 	turnsKnown              bool
 	turnsRevision           uint64
 	turnOrigins             map[string]*NativeTurnOrigin
@@ -86,6 +89,8 @@ type NativeService struct {
 	cancel context.CancelFunc
 
 	mu                    sync.Mutex
+	streams               map[string]*viewStream
+	streamClosed          bool
 	nextSessionViewSeq    uint64
 	sessionViewSeq        map[string]uint64
 	sessionReads          map[string]int
@@ -281,6 +286,7 @@ func NewNativeService(db *sql.DB, kap *KAPClient, cwd string, safe func() bool) 
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	service := &NativeService{automationWake: make(chan struct{}, 1), db: db, kap: kap, bus: NewEventBus(), cwd: cwd, safe: safe, ctx: ctx, cancel: cancel, cache: map[string]cachedSession{}, sessionViewSeq: map[string]uint64{}}
+	service.bus.recoverViews = service.recoverViews
 	service.quota = newQuotaService(service)
 	if kap != nil {
 		kap.SetOnReplayRejected(service.handleReplayRejectedGens)
@@ -312,6 +318,12 @@ func NewNativeService(db *sql.DB, kap *KAPClient, cwd string, safe func() bool) 
 
 func (s *NativeService) Close() {
 	s.cancel()
+	s.mu.Lock()
+	s.streamClosed = true
+	for id := range s.streams {
+		s.finishStreamLocked(id)
+	}
+	s.mu.Unlock()
 	// Release in-flight event long-polls first: they wait up to the client
 	// timeout, and shutdown must not sit on that deadline.
 	s.bus.Close()
@@ -1267,6 +1279,8 @@ func sessionActivityTime(session NativeSession, fallback time.Time) time.Time {
 }
 
 func (s *NativeService) mergeColdSession(loaded *cachedSession, prev cachedSession, keepLive bool) {
+	s.finishStreamLocked(loaded.session.ID)
+	loaded.viewSequence = max(prev.viewSequence, s.cache[loaded.session.ID].viewSequence)
 	loaded.lastAccess = prev.lastAccess
 	loaded.lastActivity = prev.lastActivity
 	loaded.interactionRevision = prev.interactionRevision
@@ -1964,6 +1978,7 @@ func (s *NativeService) cacheHeldLocked(id string) bool {
 }
 
 func (s *NativeService) deleteSessionCacheLocked(id string) {
+	s.finishStreamLocked(id)
 	if s.sessionReads[id] > 0 {
 		if ended := retainEndedInteractions(s.cache[id].interactions); len(ended) > 0 {
 			if s.releasedInteractions == nil {
@@ -2023,6 +2038,7 @@ func clearMainLiveState(cache *cachedSession) {
 	}
 	cache.baseState = &state
 	cache.agent = nil
+	cache.projections = nil
 	cache.turnsError = ""
 	cache.liveForeground = ""
 	cache.ignoreTurnActivity = true
@@ -2036,6 +2052,9 @@ func (s *NativeService) clearReleasedAgentsLocked(id string, agents []string) {
 	if !s.cacheHeldLocked(id) {
 		s.deleteSessionCacheLocked(id)
 		return
+	}
+	if slices.Contains(agents, "main") {
+		s.finishStreamLocked(id)
 	}
 	cache, exists := s.cache[id]
 	if !exists || len(agents) == 0 {
@@ -2086,6 +2105,7 @@ func (s *NativeService) invalidateConnection(epoch uint64) {
 		if epoch == 0 || cache.liveEpoch != epoch {
 			continue
 		}
+		s.finishStreamLocked(id)
 		clearMainLiveState(&cache)
 		cache.liveEpoch = 0
 		cache.tasks, cache.tasksKnown = nil, nil
@@ -2095,7 +2115,7 @@ func (s *NativeService) invalidateConnection(epoch uint64) {
 		cache.session.UpdatedAt = ""
 		reduceSessionState(&cache)
 		s.cache[id] = cache
-		s.bus.Publish("session:"+id, sessionViewFromCacheWithOrigins(cache, cache.turnOrigins))
+		s.publishViewLocked(id)
 	}
 	s.mu.Unlock()
 	s.wakeAutomation()
@@ -2437,21 +2457,33 @@ func (s *NativeService) sessionViewWithOrigins(cache cachedSession) SessionView 
 }
 
 func sessionViewFromCacheWithOrigins(cache cachedSession, origins map[string]*NativeTurnOrigin) SessionView {
+	return assembleSessionView(cache, origins, nil)
+}
+
+func assembleSessionView(cache cachedSession, origins map[string]*NativeTurnOrigin, projections []turnProjection) SessionView {
 	if cache.baseState == nil {
 		reduceSessionState(&cache)
 	}
-	messages := []NativeMessage{}
+	count := 0
+	for _, turn := range cache.turns {
+		count += len(turn.Items)
+	}
+	messages := make([]NativeMessage, 0, count)
 	turns := make([]NativeTurnMeta, 0, len(cache.turns))
 	for index, turn := range cache.turns {
 		origin := origins[turn.TurnID]
-		current := turnMessages(turn)
-		for i := range current {
-			current[i].Origin = origin
+		var memo *turnProjection
+		if projections != nil {
+			memo = &projections[index]
+		}
+		start := len(messages)
+		messages = appendTurnMessages(messages, turn, memo)
+		for i := start; i < len(messages); i++ {
+			messages[i].Origin = origin
 			if index != len(cache.turns)-1 || !cache.session.MainTurnActive {
-				current[i].Streaming = false
+				messages[i].Streaming = false
 			}
 		}
-		messages = append(messages, current...)
 		if turn.Error != nil {
 			messages = append(messages, NativeMessage{ID: turn.TurnID + "-error", TurnID: turn.TurnID, Role: "error", Text: turn.Error.Message, ErrorCode: turn.Error.Code, Origin: origin})
 		}
@@ -2508,8 +2540,18 @@ func boundedText(value any, limit int) string {
 }
 
 func turnMessages(turn NativeTurn) []NativeMessage {
-	messages := []NativeMessage{}
+	return appendTurnMessages([]NativeMessage{}, turn, nil)
+}
+
+func appendTurnMessages(messages []NativeMessage, turn NativeTurn, memo *turnProjection) []NativeMessage {
+	if memo != nil && !memo.matches(turn) {
+		*memo = turnProjection{id: turn.TurnID, items: turn.Items, messages: make([]NativeMessage, len(turn.Items))}
+	}
 	for index, item := range turn.Items {
+		if memo != nil && memo.messages[index].Role != "" {
+			messages = append(messages, memo.messages[index])
+			continue
+		}
 		id := item.ItemID
 		if id == "" {
 			id = fmt.Sprintf("%s-item-%d", turn.TurnID, index)
@@ -2529,14 +2571,20 @@ func turnMessages(turn NativeTurn) []NativeMessage {
 			message.Role = "assistant"
 		case "tool_call":
 			message.Role, message.Tool = "tool", item.Name
-			message.Text = boundedText(item.Output, 20000)
 			if item.Error != nil {
 				message.Text = "错误：" + boundedText(item.Error, 4000)
+			} else {
+				message.Text = boundedText(item.Output, 20000)
+				// Reuse the exact clipped string in the detail pane. Small
+				// structured values retain their original JSON shape.
+				if _, text := item.Output.(string); text || len(message.Text) > 20000 {
+					item.Output = message.Text
+				}
 			}
 			if message.Text == "" {
 				message.Text = "（" + item.Stage + "）"
 			}
-			message.ToolCalls = []NativeToolCall{toolCallFromItem(id, item)}
+			message.ToolCalls = []NativeToolCall{toolCallWithBoundedOutput(id, item)}
 		case "notification":
 			message.Role, message.Text = "system", boundedText(item.Text, 4000)
 		default:
@@ -2544,12 +2592,15 @@ func turnMessages(turn NativeTurn) []NativeMessage {
 		}
 		message.Reasoning = boundedText(reasoning, 20000)
 		message.Streaming = reasoning != "" && item.Status != "ended"
+		if memo != nil {
+			memo.messages[index] = message
+		}
 		messages = append(messages, message)
 	}
 	return messages
 }
 
-func toolCallFromItem(id string, item NativeItem) NativeToolCall {
+func toolCallWithBoundedOutput(id string, item NativeItem) NativeToolCall {
 	status := item.Status
 	switch {
 	case item.Stage == "awaiting_approval" && item.Status != "ended":
@@ -2568,14 +2619,14 @@ func toolCallFromItem(id string, item NativeItem) NativeToolCall {
 		input = item.InputText
 	}
 	if item.Error != nil {
-		output = item.Error
+		output = boundedToolValue(item.Error)
 	}
 	return NativeToolCall{
 		ID:        id,
 		Name:      item.Name,
 		Status:    status,
 		Input:     boundedToolValue(input),
-		Output:    boundedToolValue(output),
+		Output:    output,
 		Duration:  item.Duration,
 		StartedAt: item.StartedAt,
 		EndedAt:   item.EndedAt,
@@ -2746,6 +2797,9 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 		defer s.wakeAutomation()
 	}
 	if frame.Type == "task.output" {
+		s.mu.Lock()
+		s.finishStreamLocked(frame.SessionID)
+		s.mu.Unlock()
 		const maxTaskOutputChunkBytes = 65536
 		text := frame.Text
 		offset := frame.Offset
@@ -2779,7 +2833,8 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 					cut = size
 				}
 			}
-			chunk := text[:cut]
+			// A retained tail chunk must not pin the entire original task output.
+			chunk := strings.Clone(text[:cut])
 			s.bus.Publish("session:"+frame.SessionID, map[string]any{
 				"type":      "task.output",
 				"sessionId": frame.SessionID,
@@ -2801,6 +2856,10 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 		(aid == "main" && s.internalWatches[frame.SessionID]) ||
 		(frame.Type == "task" && s.taskWatchRefs[watchedTaskKey{frame.SessionID, aid, frame.AsTask().TaskID}] > 0)
 	s.watchMu.Unlock()
+	key := textStream(frame)
+	if st := s.streams[frame.SessionID]; st != nil && st.key != key {
+		s.finishStreamLocked(frame.SessionID)
+	}
 	if isSubagent {
 		frameTurnID := frame.TurnID
 		if frameTurnID == "" {
@@ -2833,7 +2892,7 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 				s.recordFrameActivity(&cache, frame)
 				reduceSessionState(&cache)
 				s.cache[frame.SessionID] = cache
-				s.bus.Publish("session:"+frame.SessionID, sessionViewFromCacheWithOrigins(cache, cache.turnOrigins))
+				s.publishViewLocked(frame.SessionID)
 			}
 		}
 		s.publishActivity(frame)
@@ -3003,7 +3062,8 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 					continue
 				}
 				cache.turns = slices.Clone(cache.turns)
-				items := slices.Clone(cache.turns[turnIndex].Items)
+				previous := cache.turns[turnIndex]
+				items := slices.Clone(previous.Items)
 				cache.turns[turnIndex].Items = items
 				index := -1
 				itemID := frame.ItemID
@@ -3025,7 +3085,7 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 					}
 				case "item.removed":
 					if index >= 0 {
-						cache.turns[turnIndex].Items = append(items[:index], items[index+1:]...)
+						cache.turns[turnIndex].Items = slices.Delete(items, index, index+1)
 					}
 				case "item.updated":
 					if index >= 0 {
@@ -3038,7 +3098,12 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 							merged[key] = value
 						}
 						raw, _ = json.Marshal(merged)
-						_ = json.Unmarshal(raw, &cache.turns[turnIndex].Items[index])
+						// Decode into fresh storage so nested slices and pointers in
+						// earlier published snapshots cannot be modified by this edit.
+						var updated NativeItem
+						if json.Unmarshal(raw, &updated) == nil {
+							items[index] = updated
+						}
 					}
 				case "item.delta", "reasoning.delta", "thinking.delta":
 					if index >= 0 {
@@ -3049,6 +3114,7 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 						items[index].appendDelta(field, frame.Delta)
 					}
 				}
+				cache.changedItem(turnIndex, index, previous)
 			}
 		case "turns.removed":
 			removed := map[string]bool{}
@@ -3139,7 +3205,7 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 			if frameOrigin == nil && frameTurnID != "" {
 				frameOrigin = s.inFlightKeepAliveProbeOrigin(frame.SessionID, frameTurnID)
 			}
-			s.bus.Publish("session:"+frame.SessionID, sessionViewFromCacheWithOrigins(cur, loadedOrigins))
+			s.publishViewLocked(frame.SessionID)
 		} else {
 			if frameTurnID != "" {
 				if loadedOrigins != nil {
@@ -3168,7 +3234,7 @@ func (s *NativeService) applyFrame(frame NativeFrame) {
 			}
 		}
 		if publishView {
-			s.bus.Publish("session:"+frame.SessionID, sessionViewFromCacheWithOrigins(viewSnap, viewSnap.turnOrigins))
+			s.streamViewLocked(frame.SessionID, key)
 		}
 		s.publishActivityWithOrigin(frame, frameOrigin)
 		s.mu.Unlock()

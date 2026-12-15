@@ -68,6 +68,10 @@ func (s *NativeService) attachStatus(ctx context.Context) map[string]any {
 		"platform":       hostPlatformName,
 		"autoAttachKind": hostAutoAttachKind,
 	}
+	if options := residentStatus(config, &agent); options != nil {
+		payload["windowsResident"] = options
+		payload["agent"] = agent
+	}
 	if state := ReadAttachState(config.DataDir); state != nil {
 		payload["last"] = state
 	}
@@ -93,6 +97,13 @@ func (s *NativeService) enableAttach(ctx context.Context, input map[string]any) 
 	if config.Executable == "" || (hostPlatformName != "windows" && (config.CoreURL == "" || len(config.PairingToken) < AttachTokenMinLength)) {
 		return nil, errors.New("后台接入需要核心地址和配对凭据，请从完整的增强核心中启用")
 	}
+	if !s.attachOpMu.TryLock() {
+		return nil, errors.New("正在处理宿主接入，请稍后再试")
+	}
+	defer s.attachOpMu.Unlock()
+	if _, settingsOnly := input["residentOption"]; settingsOnly {
+		return changeResidentOption(config, input)
+	}
 	allowDaily, _ := input["allowDailyInstance"].(bool)
 	// A daily instance requires its own explicit confirmation; auto-attach alone
 	// is not consent to change the interface the user is currently working in.
@@ -107,6 +118,10 @@ func (s *NativeService) enableAttach(ctx context.Context, input map[string]any) 
 }
 
 func (s *NativeService) disableAttach() (map[string]any, error) {
+	if !s.attachOpMu.TryLock() {
+		return nil, errors.New("正在处理宿主接入，请稍后再试")
+	}
+	defer s.attachOpMu.Unlock()
 	state, err := disableAutoAttachPlatform(s.attachConfig().DataDir)
 	if err != nil {
 		return nil, err

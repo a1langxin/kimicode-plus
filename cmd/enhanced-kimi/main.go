@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -114,6 +115,7 @@ func runCore(updateAPIBaseURL string, updateHTTPClient *http.Client) error {
 	workspace := flag.String("workspace", "", "default planning workspace (defaults to the official session or process directory)")
 	version := flag.Bool("version", false, "print version")
 	resident := flag.Bool("resident", false, "wait for any existing core and run for the signed-in user")
+	task := flag.String("resident-task", "", "Windows login or recovery task (single attempt)")
 	flag.Parse()
 	if *version {
 		fmt.Println(server.Version)
@@ -135,7 +137,18 @@ func runCore(updateAPIBaseURL string, updateHTTPClient *http.Client) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	instance, supervised, err := acquireCore(ctx, *dir, *resident)
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cfg := desktop.AttachConfig{DataDir: *dir, Executable: executable, Profile: *hostProfile, KimiHome: effectiveKimiHome}
+	if *task != "" && (!*resident || !desktop.ResidentTaskAllowed(cfg, *task)) {
+		return nil
+	}
+	instance, supervised, err := acquireCore(ctx, *dir, *resident && *task == "")
+	if *task != "" && (errors.Is(err, platform.ErrInstanceOwned) || errors.Is(err, updater.ErrBusy)) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -143,6 +156,15 @@ func runCore(updateAPIBaseURL string, updateHTTPClient *http.Client) error {
 		return nil
 	}
 	defer instance.Close()
+	// Recheck after ownership changes. A task launched just before disable may
+	// otherwise win the lock only after the original core has gone away.
+	cfg.DataDir = instance.Dir
+	if *task != "" && !desktop.ResidentTaskAllowed(cfg, *task) {
+		return nil
+	}
+	if err := desktop.StartResidentOptions(cfg); err != nil {
+		log.Printf("resident settings: %v", err)
+	}
 	runtimePath := filepath.Join(instance.Dir, "runtime.json")
 	resume := updater.ReadRestartState(instance.Dir)
 	listenPort := *port
@@ -186,10 +208,6 @@ func runCore(updateAPIBaseURL string, updateHTTPClient *http.Client) error {
 			return fmt.Errorf("--workspace must be an existing directory")
 		}
 		cwd = filepath.Clean(*workspace)
-	}
-	executable, err := os.Executable()
-	if err != nil {
-		return err
 	}
 	attachParent, stopAttach := context.WithCancel(ctx)
 	defer stopAttach()
@@ -274,6 +292,9 @@ func runCore(updateAPIBaseURL string, updateHTTPClient *http.Client) error {
 	case <-restartRequested:
 		restarting = true
 	case <-ctx.Done():
+		if err := desktop.PauseResident(cfg); err != nil {
+			log.Printf("pause recovery: %v", err)
+		}
 	}
 	shutdown, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()

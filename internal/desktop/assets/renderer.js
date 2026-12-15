@@ -3765,10 +3765,14 @@ function createPluginHost(deps) {
       if (typeof definition.title !== 'string' || !definition.title.trim()) throw new Error('插件入口必须有 title');
       const key = pluginId + ':' + definition.id;
       const faultIdentity = capturePluginFaultIdentity(pluginId);
-      state.pluginEntries.set(key, { pluginId, definition, faultIdentity });
+      const entry = { pluginId, definition, faultIdentity };
+      state.pluginEntries.set(key, entry);
       syncNativeEntries();
-      if (options.surface === 'plugin' && pluginId === options.pluginId) queueMicrotask(() => runPluginEntry(pluginId, definition, faultIdentity));
+      if (options.surface === 'plugin' && pluginId === options.pluginId) queueMicrotask(() => {
+        if (state.pluginEntries.get(key) === entry) runPluginEntry(pluginId, definition, faultIdentity);
+      });
       return { dispose: () => {
+        if (state.pluginEntries.get(key) !== entry) return;
         state.pluginEntries.delete(key);
         removeEntry('plugin:' + key);
         syncNativeEntries();
@@ -3783,9 +3787,11 @@ function createPluginHost(deps) {
       if (typeof definition.title !== 'string' || !definition.title.trim()) throw new Error('侧栏入口必须有 title');
       const key = pluginId + ':' + definition.id;
       const faultIdentity = capturePluginFaultIdentity(pluginId);
-      state.pluginSidebarNav.set(key, { pluginId, definition, faultIdentity });
+      const entry = { pluginId, definition, faultIdentity };
+      state.pluginSidebarNav.set(key, entry);
       syncNativeEntries();
       return { dispose: () => {
+        if (state.pluginSidebarNav.get(key) !== entry) return;
         state.pluginSidebarNav.delete(key);
         removeEntry('sidebar:' + key);
         syncNativeEntries();
@@ -4012,10 +4018,11 @@ function createPluginHost(deps) {
         host.remove();
       };
       entry.dispose = dispose;
+      const isCurrent = () => !released && state.pluginPanels.get(pluginId) === entry;
       return {
-        open: () => activatePluginPanel(pluginId),
-        close: () => deactivatePluginPanel(pluginId),
-        get open_() { return state.activePluginPanel === pluginId; },
+        open: () => { if (isCurrent()) activatePluginPanel(pluginId); },
+        close: () => { if (isCurrent()) deactivatePluginPanel(pluginId); },
+        get open_() { return isCurrent() && state.activePluginPanel === pluginId; },
         dispose,
       };
     },

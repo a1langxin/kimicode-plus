@@ -7,8 +7,7 @@
 /web/dist-host/
 /web/dist-sdk/
 /web/.test-build/
-/internal/webassets/dist/*
-!/internal/webassets/dist/.gitkeep
+# Keep the embedded UI with the local source so offline Go builds are complete.
 .DS_Store
 /*.zip
 /*.zip.sha256
