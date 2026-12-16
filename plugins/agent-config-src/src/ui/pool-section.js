@@ -90,7 +90,7 @@ export function mountSubagentSection(ctx, hostEl, options = {}) {
   }
 
   function refreshPoolDirty() {
-    const entries = list => list.map(({ key, desc }) => [key.trim(), desc.trim()]);
+    const entries = list => list.map(({ key, desc, effort }) => [key.trim(), desc.trim(), effort || ""]);
     const current = state.remote ?? { entries: [], defaultModel: "" };
     const base = state.poolBase ?? current;
     const dirty = JSON.stringify(entries(state.entries)) !== JSON.stringify(entries(base.entries)) ||
@@ -151,7 +151,8 @@ export function mountSubagentSection(ctx, hostEl, options = {}) {
         preserveTimeoutDraft: preserve && state.timeoutDirty,
         preserveStepsDraft: preserve && state.stepsDirty,
       });
-      const options = models.items ?? state.modelOptions;
+      const aliases = new Set(Object.values(state.remote?.effortAliases ?? {}));
+      const options = (models.items ?? state.modelOptions).filter(item => !aliases.has(item.key));
       state.modelOptions = options;
       state.modelKeys = new Set(options.map(model => model.key));
       state.selectOptions = [{ value: "", label: "选择模型" }, ...options.map(model => ({ value: model.key, label: model.label }))];
@@ -179,7 +180,7 @@ export function mountSubagentSection(ctx, hostEl, options = {}) {
             const raw = await ctx.core.request("agents.pool.get");
             if (disposed) return null;
             const snapshot = normalizePoolResponse(raw);
-            return { revision: snapshot.revision, value: sectionKey === "pool" ? { entries: snapshot.entries.map(({ key, desc }) => ({ key, desc })), defaultModel: snapshot.defaultModel } : snapshot[`${sectionKey}Text`] };
+            return { revision: snapshot.revision, value: sectionKey === "pool" ? { entries: snapshot.entries.map(({ key, desc, effort }) => ({ key, desc, effort })), defaultModel: snapshot.defaultModel } : snapshot[`${sectionKey}Text`] };
           } catch (cause) {
             if (!disposed) {
               state.banner = { tone: "error", title: "对比失败", message: errorMessage(cause) };
@@ -188,7 +189,7 @@ export function mountSubagentSection(ctx, hostEl, options = {}) {
             return null;
           }
         },
-        draft: () => sectionKey === "pool" ? { entries: state.entries.map(({ key, desc }) => ({ key, desc })), defaultModel: state.defaultModel } : state[`${sectionKey}Text`],
+        draft: () => sectionKey === "pool" ? { entries: state.entries.map(({ key, desc, effort }) => ({ key, desc, effort })), defaultModel: state.defaultModel } : state[`${sectionKey}Text`],
         retry,
       });
     } else {
@@ -203,8 +204,13 @@ export function mountSubagentSection(ctx, hostEl, options = {}) {
     if (sectionKey === "steps") state.stepsNotice = null;
   }
 
+  function canSavePool() {
+    const remote = state.remote;
+    return state.poolDirty || Boolean(remote?.effortActive && remote.effortNotice && remote.entries.some(row => row.effort));
+  }
+
   async function savePool(forceRevision) {
-    if (disposed || state.saving || !state.poolDirty) return;
+    if (disposed || state.saving || !canSavePool()) return;
     const issue = validatePoolEntries(state.entries);
     if (issue) return;
     beginSave("pool");
@@ -222,6 +228,9 @@ export function mountSubagentSection(ctx, hostEl, options = {}) {
       const payload = isClearing
         ? { revision: sentRevision, clearPool: true, entries: [] }
         : { revision: sentRevision, clearPool: false, entries: cleaned, defaultModel };
+      if (!isClearing && (state.remote?.effortActive || state.remote?.entries.some(entry => entry.effort))) {
+        payload.fixedEfforts = Object.fromEntries(state.entries.filter(row => row.effort).map(row => [row.key.trim(), row.effort]));
+      }
       const res = await ctx.core.request("agents.pool.set", payload);
       if (disposed) return;
       const snap = applyPoolSnapshot(res, {
@@ -475,6 +484,10 @@ export function mountSubagentSection(ctx, hostEl, options = {}) {
 
     const poolPurpose = createNode(doc, "p", "ekdp-ac-purpose", "子代理按优先级顺位从模型池中选择模型；可设置默认模型、编辑用途说明，支持拖拽或上下箭头排序。清空后保存将改为跟随调用方模型。");
     poolBody.append(poolPurpose);
+    const active = state.remote?.effortActive === true;
+    poolBody.append(createNode(doc, "p", "ekdp-ac-purpose", state.remote?.effortNotice || (active
+      ? "固定强度会创建子代理专用模型，保留原供应商和模型。上方官方强度请保持为「模型默认」。取消全部固定后恢复原统一强度。"
+      : "当前核心未启用逐模型思考强度，固定值暂不生效。")));
 
     const poolToolbar = createNode(doc, "div", "ekdp-ac-toolbar ekdp-p-row ekdp-p-wrap ekdp-p-between");
     const poolLabel = createNode(doc, "span", "ekdp-ac-toolbar-label", state.entries.length > 0
@@ -522,7 +535,7 @@ export function mountSubagentSection(ctx, hostEl, options = {}) {
       variant: "primary",
       size: "sm",
       loading: state.saving === "pool",
-      disabled: Boolean(state.saving) || !state.poolDirty || Boolean(poolIssue),
+      disabled: Boolean(state.saving) || !canSavePool() || Boolean(poolIssue),
       onClick: () => void savePool(),
     });
     contentDisposers.push(() => poolSaveBtn.dispose?.());
@@ -532,7 +545,7 @@ export function mountSubagentSection(ctx, hostEl, options = {}) {
       poolIssueEl.hidden = !nextIssue;
       poolIssueEl.textContent = nextIssue || "";
       poolDirtyBadge.style.display = state.poolDirty ? "" : "none";
-      setButtonDisabled(poolSaveBtn, Boolean(state.saving) || !state.poolDirty || Boolean(nextIssue));
+      setButtonDisabled(poolSaveBtn, Boolean(state.saving) || !canSavePool() || Boolean(nextIssue));
       updateFooter();
     };
 
@@ -675,6 +688,7 @@ export function mountSubagentSection(ctx, hostEl, options = {}) {
           ariaLabel: `第 ${index + 1} 位子代理模型`,
           onChange: (nextKey) => {
             const wasDefault = entry.key.trim() && entry.key.trim() === effectiveDefault;
+            if (entry.key !== nextKey) entry.effort = "";
             entry.key = nextKey;
             if (wasDefault) {
               state.defaultModel = nextKey.trim();
@@ -703,7 +717,39 @@ export function mountSubagentSection(ctx, hostEl, options = {}) {
         contentDisposers.push(() => descInput.dispose?.());
         descWrap.append(descInput);
 
-        fields.append(modelWrap, descWrap);
+        const effortWrap = createNode(doc, "div", "ekdp-ac-pool-effort");
+        const declared = state.remote?.effortOptions?.[trimmedKey];
+        const levels = active && Array.isArray(declared) ? declared : [];
+        const options = [{ value: "", label: "跟随官方" }, ...levels.map(level => ({
+          value: level, label: `固定 ${level[0].toUpperCase()}${level.slice(1)}`,
+        }))];
+        if (entry.effort && !levels.includes(entry.effort)) {
+          options.push({ value: entry.effort, label: `${entry.effort}（${active ? "已不支持" : "未生效"}）` });
+        }
+        const effortSelect = kit.createSelect({
+          value: entry.effort || "", options,
+          ariaLabel: `${trimmedKey || "模型"} 的思考强度`,
+          disabled: Boolean(state.saving) || (!levels.length && !entry.effort),
+          onChange: level => {
+            if (level && !levels.includes(level)) return;
+            entry.effort = level;
+            refreshPoolDirty();
+            syncPoolLiveState();
+          },
+        });
+        contentDisposers.push(() => effortSelect.dispose?.());
+        effortWrap.append(createNode(doc, "span", "ekdp-ac-toolbar-label", "思考强度"), effortSelect);
+        if (active && trimmedKey && !levels.length) {
+          effortWrap.append(createNode(doc, "span", "ekdp-ac-purpose", "模型未声明可选等级"));
+        }
+        const alias = state.remote?.effortAliases?.[trimmedKey];
+        if (typeof alias === "string") {
+          const id = createNode(doc, "span", "ekdp-ac-purpose", `当前派发 ID　${alias}`);
+          id.style.overflowWrap = "anywhere";
+          id.style.userSelect = "text";
+          effortWrap.append(id);
+        }
+        fields.append(modelWrap, descWrap, effortWrap);
 
         const actions = createNode(doc, "div", "ekdp-ac-pool-actions");
 

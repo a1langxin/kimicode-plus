@@ -104,10 +104,10 @@ var officialCatalog = []OfficialCatalogEntry{
 	{
 		ID:               "kimicode-plus.agent-config",
 		Name:             "子代理与权限",
-		Version:          "1.0.3",
+		Version:          "1.0.4",
 		APIVersion:       2,
-		Description:      "设置子代理的模型顺序、运行步数上限，以及危险命令的拦截规则。",
-		MinCoreVersion:   "0.2.15",
+		Description:      "设置子代理的模型顺序、思考强度、运行步数上限和危险命令拦截规则。",
+		MinCoreVersion:   "0.2.28",
 		HostVersions:     []string{"1.*"},
 		Capabilities:     []string{"ui:settings", "ui:settings-slot", "config:read", "config:agent:write", "models:read", "commands"},
 		Category:         "core",
@@ -492,7 +492,7 @@ var v0227UpdateHistoricDigests = map[string]struct{ version, digest string }{
 // CurrentOfficialDigests holds the canonical content digest of each official plugin.
 var CurrentOfficialDigests = map[string]string{
 	"kimicode-plus.accounts":     "b56877a9a1aa9ca634d84cbdc1b41df4b3d7e8ac7ad3cab9b4211b8b795e4736",
-	"kimicode-plus.agent-config": "177f464aa1eadf10d9c58d86a5e5e978e153579946d7d4082bf2af43aeb08266",
+	"kimicode-plus.agent-config": "7de3592332b422aca18fdab7ef8d67aff99d7b8b024406c01d8c869eba2bfe79",
 	"kimicode-plus.cache-guard":  "0679ea6ce2f1b1fc65c8d6229ffdbdd20b13ebcede6ad08700388c855ba54a54",
 	"kimicode-plus.cockpit":      "1af6b1081b37af1acb76c965b74b8cfb56f37beccd1504a0553371b69ed9ee3b",
 	"kimicode-plus.diagnostics":  "875f27a0295f075439770fc3f935670228e129bf681795fbb70e766adcb2a7ae",
@@ -555,6 +555,9 @@ func OfficialDigestSets() (map[string]map[string][]string, error) {
 		}
 		if previous, ok := v0226UpdateHistoricDigests[id]; ok {
 			versions[previous.version] = append(versions[previous.version], previous.digest)
+		}
+		if id == "kimicode-plus.agent-config" {
+			versions["1.0.3"] = []string{"177f464aa1eadf10d9c58d86a5e5e978e153579946d7d4082bf2af43aeb08266"}
 		}
 		if previous, ok := v0227UpdateHistoricDigests[id]; ok {
 			versions[previous.version] = append(versions[previous.version], previous.digest)

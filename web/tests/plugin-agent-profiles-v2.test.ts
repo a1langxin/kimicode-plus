@@ -221,6 +221,45 @@ async function mountAgent(t: TestContext, request: (action: string, body?: unkno
   return { doc, root };
 }
 
+test("Agent Config saves fixed efforts by key, restores them and clears them on model changes", async t => {
+  const key = "demo/deepseek-v4.1-flash";
+  let active = true;
+  let fixed: Record<string, string> = {};
+  const request = async (action: string, body?: unknown) => {
+    if (action === "agents.rules.get") return permission();
+    if (action === "models.list") return [{ id: key }, { id: "demo/basic" }];
+    if (action === "agents.pool.set") fixed = (body as { fixedEfforts: Record<string, string> }).fixedEfforts;
+    return { ...pool(), defaultModel: key, entries: [{ key, desc: "Explore" }], effortActive: active,
+      effortOptions: active ? { [key]: ["medium", "high"] } : {}, fixedEfforts: fixed };
+  };
+  const choose = (element: Element, value: string) => {
+    element.value = value;
+    element.dispatchEvent({ type: "change", preventDefault() {}, stopPropagation() {} });
+  };
+  const { root } = await mountAgent(t, request);
+  const label = `${key} 的思考强度`;
+  assert.equal(field(root, label).value, "");
+  choose(field(root, label), "invalid");
+  assert.equal(button(root, "保存模型池").disabled, true);
+  choose(field(root, label), "high");
+  button(root, "保存模型池").click();
+  await tick();
+  assert.deepEqual(fixed, { [key]: "high" });
+  const reopened = await mountAgent(t, request);
+  assert.equal(field(reopened.root, label).value, "high");
+  choose(field(reopened.root, "第 1 位子代理模型"), "demo/basic");
+  const other = field(reopened.root, "demo/basic 的思考强度");
+  assert.equal(other.value, "");
+  assert.equal(other.disabled, true);
+  active = false;
+  const offline = await mountAgent(t, request);
+  assert.match(text(offline.root), /暂不生效/);
+  choose(field(offline.root, label), "");
+  button(offline.root, "保存模型池").click();
+  await tick();
+  assert.deepEqual(fixed, {});
+});
+
 test("Agent Config preserves draft revision and contents across another view and a 409", async t => {
   let remote = permission();
   const writes: { revision: string; rules: typeof remote.rules }[] = [];

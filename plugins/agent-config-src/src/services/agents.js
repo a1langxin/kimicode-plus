@@ -49,6 +49,10 @@ export function cloneRuleRow(rule) {
 export function normalizePoolResponse(raw) {
   if (raw && typeof raw === "object" && raw[NORMALIZED_POOL] === true) {
     const result = {
+      effortAliases: raw.effortAliases,
+      effortNotice: raw.effortNotice,
+      effortActive: raw.effortActive,
+      effortOptions: raw.effortOptions,
       revision: raw.revision,
       entries: Array.isArray(raw.entries) ? raw.entries.map((item) => ({ ...item })) : [],
       defaultModel: raw.defaultModel,
@@ -69,7 +73,8 @@ export function normalizePoolResponse(raw) {
         ? item.desc
         : (typeof item.description === "string" ? item.description : "");
       if (key || desc) {
-        entries.push({ id: nextRowId("pool"), key, desc });
+        const effort = data.fixedEfforts?.[key];
+        entries.push({ id: nextRowId("pool"), key, desc, effort: typeof effort === "string" ? effort : "" });
       }
     }
   }
@@ -78,6 +83,10 @@ export function normalizePoolResponse(raw) {
   const result = {
     revision: typeof data.revision === "string" ? data.revision : (data.revision != null ? String(data.revision) : ""),
     entries,
+    effortAliases: data.effortAliases ?? {},
+    effortNotice: typeof data.effortNotice === "string" ? data.effortNotice : "",
+    effortActive: data.effortActive === true,
+    effortOptions: data.effortOptions ?? {},
     defaultModel: typeof data.defaultModel === "string" ? data.defaultModel.trim() : "",
     timeoutText: timeoutSecondsText(timeoutMs),
     stepsText: Number.isFinite(stepsNum) && stepsNum > 0 ? String(Math.round(stepsNum)) : "",

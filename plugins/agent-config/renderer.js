@@ -5,7 +5,7 @@ var PLUGIN_ID = "kimicode-plus.agent-config";
 var OPEN_COMMAND_ID = "kimicode-plus.agent-config.open";
 
 // plugins/agent-config-src/src/styles/settings.css
-var settings_default = '.ekdp-ac-page {\n  container-type: inline-size; color: var(--ekdp-text); font-family: var(--ekdp-font-ui);\n  font-size: var(--ekdp-text-sm); line-height: 1.5; display: flex; flex-direction: column;\n  gap: var(--ekdp-space-4); width: 100%; box-sizing: border-box;\n}\n.ekdp-ac-page *, .ekdp-ac-page *::before, .ekdp-ac-page *::after { box-sizing: border-box; }\n.ekdp-ac-page-header {\n  display: flex; align-items: flex-start; gap: var(--ekdp-space-3); padding-bottom: var(--ekdp-space-3);\n  border-bottom: 1px solid var(--ekdp-line);\n}\n.ekdp-ac-page-heading { gap: 4px; min-width: 0; flex: 1 1 240px; }\n.ekdp-ac-page-title { margin: 0; font-size: 16px; font-weight: 600; color: var(--ekdp-text); }\n.ekdp-ac-page-subtitle { margin: 0; font-size: var(--ekdp-text-xs); line-height: 1.5; color: var(--ekdp-text-secondary); }\n.ekdp-ac-page-actions { display: inline-flex; align-items: center; gap: var(--ekdp-space-2); }\n.ekdp-ac-divider { height: 1px; background: var(--ekdp-line); border: 0; margin: var(--ekdp-space-1) 0; }\n.ekdp-ac-root {\n  container-type: inline-size; color: var(--ekdp-text); font-family: var(--ekdp-font-ui);\n  font-size: var(--ekdp-text-sm); line-height: 1.5; display: flex; flex-direction: column;\n  gap: var(--ekdp-space-3); width: 100%; box-sizing: border-box; outline: none;\n}\n.ekdp-ac-root *, .ekdp-ac-root *::before, .ekdp-ac-root *::after { box-sizing: border-box; }\n.ekdp-ac-section-head {\n  display: flex; align-items: center; justify-content: space-between; gap: var(--ekdp-space-2); flex-wrap: wrap;\n}\n.ekdp-ac-section-title { margin: 0; font-size: var(--ekdp-text-md); font-weight: 600; color: var(--ekdp-text); }\n.ekdp-ac-card { width: 100%; }\n.ekdp-ac-card .ekdp-kit-card-body { display: flex; flex-direction: column; gap: var(--ekdp-space-3); }\n.ekdp-ac-card .ekdp-kit-card-foot { justify-content: space-between; flex-wrap: wrap; }\n.ekdp-ac-card-head { gap: var(--ekdp-space-2); }\n.ekdp-ac-card-title-group { display: inline-flex; align-items: center; gap: var(--ekdp-space-2); min-width: 0; }\n.ekdp-ac-card-title { margin: 0; font-size: var(--ekdp-text-md); font-weight: 600; color: var(--ekdp-text); }\n.ekdp-ac-purpose { margin: 0; font-size: var(--ekdp-text-xs); line-height: 1.5; color: var(--ekdp-text-secondary); }\n.ekdp-ac-toolbar { gap: var(--ekdp-space-2); }\n.ekdp-ac-toolbar-label { font-size: var(--ekdp-text-xs); font-weight: 500; color: var(--ekdp-text-secondary); }\n.ekdp-ac-toolbar-actions { display: inline-flex; align-items: center; gap: var(--ekdp-space-1); }\n.ekdp-ac-pool-list { gap: 6px; }\n.ekdp-ac-pool-card {\n  position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px;\n  align-items: center; padding: 8px 10px; border: 1px solid var(--ekdp-line);\n  border-radius: var(--ekdp-radius-md); background: var(--ekdp-bg-secondary);\n  transition: border-color 120ms ease, background-color 120ms ease, opacity 120ms ease, box-shadow 120ms ease;\n}\n.ekdp-ac-pool-card:hover { border-color: var(--ekdp-border); }\n.ekdp-ac-pool-card:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ac-pool-card.is-default { border-color: color-mix(in srgb, var(--ekdp-accent) 38%, var(--ekdp-line)); }\n.ekdp-ac-pool-card.is-dragging { opacity: 0.45; border-style: dashed; border-color: var(--ekdp-accent); }\n.ekdp-ac-pool-card.is-drop-before {\n  border-color: var(--ekdp-accent);\n  background: color-mix(in srgb, var(--ekdp-accent) 10%, var(--ekdp-bg-secondary));\n  box-shadow: 0 -2px 0 0 var(--ekdp-accent);\n}\n.ekdp-ac-pool-card.is-drop-after {\n  border-color: var(--ekdp-accent);\n  background: color-mix(in srgb, var(--ekdp-accent) 10%, var(--ekdp-bg-secondary));\n  box-shadow: 0 2px 0 0 var(--ekdp-accent);\n}\n.ekdp-ac-pool-handle { display: inline-flex; align-items: center; gap: 6px; flex: none; }\n.ekdp-ac-grip {\n  display: inline-grid; place-items: center; width: 18px; height: 24px; color: var(--ekdp-text-muted);\n  cursor: grab; user-select: none;\n}\n.ekdp-ac-pool-card:hover .ekdp-ac-grip { color: var(--ekdp-text-secondary); }\n.ekdp-ac-grip:active { cursor: grabbing; color: var(--ekdp-text); }\n.ekdp-ac-rank {\n  display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 6px;\n  border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-sm); background: var(--ekdp-surface);\n  color: var(--ekdp-text); font-family: var(--ekdp-font-mono); font-size: 11px; font-weight: 600;\n  font-variant-numeric: tabular-nums;\n}\n.ekdp-ac-pool-card:first-child .ekdp-ac-rank {\n  border-color: color-mix(in srgb, var(--ekdp-accent) 45%, transparent);\n  background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent); color: var(--ekdp-accent);\n}\n.ekdp-ac-pool-fields {\n  display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 8px; min-width: 0;\n  align-items: center;\n}\n.ekdp-ac-pool-model, .ekdp-ac-pool-desc { min-width: 0; width: 100%; }\n.ekdp-ac-pool-model .ekdp-kit-select { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ac-pool-actions { display: inline-flex; align-items: center; gap: 4px; flex: none; }\n.ekdp-ac-default-btn { min-width: 58px; }\n.ekdp-ac-icon-btn {\n  display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0;\n  border: 1px solid transparent; border-radius: var(--ekdp-radius-sm); background: transparent;\n  color: var(--ekdp-text-secondary); cursor: pointer;\n  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;\n}\n.ekdp-ac-icon-btn:hover:not(:disabled) { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-ac-icon-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ac-icon-btn:disabled { opacity: 0.35; cursor: not-allowed; }\n.ekdp-ac-icon-btn.is-danger:hover:not(:disabled) {\n  background: color-mix(in srgb, var(--ekdp-danger) 14%, transparent); color: var(--ekdp-danger);\n}\n.ekdp-ac-number-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--ekdp-space-3); }\n.ekdp-ac-number-row { gap: var(--ekdp-space-2); }\n.ekdp-ac-number-input-wrap { display: inline-flex; align-items: center; gap: 6px; }\n.ekdp-ac-number-input { width: 108px !important; font-family: var(--ekdp-font-mono); font-variant-numeric: tabular-nums; }\n.ekdp-ac-unit { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); white-space: nowrap; }\n.ekdp-ac-rule-head {\n  display: grid; grid-template-columns: 92px minmax(0, 1.3fr) 96px minmax(0, 1fr) 112px; gap: 8px;\n  padding: 0 0 6px; border-bottom: 1px solid var(--ekdp-line); font-size: 11px; font-weight: 500;\n  color: var(--ekdp-text-muted);\n}\n.ekdp-ac-rule-row {\n  display: grid; grid-template-columns: 92px minmax(0, 1.3fr) 96px minmax(0, 1fr) 112px;\n  grid-template-areas: "decision pattern scope reason remove"; gap: 8px; align-items: center; padding: 8px 0;\n  border-bottom: 1px solid var(--ekdp-line);\n}\n.ekdp-ac-rule-row:last-child { border-bottom: 0; }\n.ekdp-ac-rule-decision { grid-area: decision; }\n.ekdp-ac-rule-pattern { grid-area: pattern; }\n.ekdp-ac-rule-pattern .ekdp-kit-input { font-family: var(--ekdp-font-mono); }\n.ekdp-ac-rule-scope { grid-area: scope; }\n.ekdp-ac-rule-reason { grid-area: reason; }\n.ekdp-ac-rule-remove { grid-area: remove; justify-self: end; }\n.ekdp-ac-rule-meta { grid-column: 1 / -1; gap: var(--ekdp-space-2); }\n.ekdp-ac-rule-extra { font-size: 11px; color: var(--ekdp-text-muted); }\n.ekdp-ac-hint { margin: 0; font-size: var(--ekdp-text-xs); line-height: 1.5; color: var(--ekdp-text-muted); }\n.ekdp-ac-inline-link {\n  display: inline; padding: 0; border: 0; background: none; color: var(--ekdp-accent); font: inherit;\n  text-decoration: underline; text-underline-offset: 2px; cursor: pointer;\n}\n.ekdp-ac-inline-link:hover { opacity: 0.85; }\n.ekdp-ac-issue {\n  margin: 0; padding: 6px 9px; border-radius: var(--ekdp-radius-sm);\n  background: color-mix(in srgb, var(--ekdp-danger) 12%, transparent); color: var(--ekdp-danger);\n  font-size: var(--ekdp-text-xs); line-height: 1.45; width: 100%;\n}\n.ekdp-ac-banner {\n  display: flex; align-items: flex-start; justify-content: space-between; gap: var(--ekdp-space-2);\n  padding: 8px 10px; border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-md);\n  font-size: var(--ekdp-text-xs); line-height: 1.45;\n}\n.ekdp-ac-banner-copy { gap: 2px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ac-banner-title { font-weight: 600; }\n.ekdp-ac-banner-actions { display: inline-flex; align-items: center; gap: 6px; flex: none; }\n.ekdp-ac-banner.is-error {\n  border-color: color-mix(in srgb, var(--ekdp-danger) 38%, transparent);\n  background: color-mix(in srgb, var(--ekdp-danger) 10%, transparent); color: var(--ekdp-danger);\n}\n.ekdp-ac-banner.is-warning {\n  border-color: color-mix(in srgb, var(--ekdp-warning) 42%, transparent);\n  background: color-mix(in srgb, var(--ekdp-warning) 11%, transparent); color: var(--ekdp-warning);\n}\n.ekdp-ac-banner.is-success {\n  border-color: color-mix(in srgb, var(--ekdp-success) 38%, transparent);\n  background: color-mix(in srgb, var(--ekdp-success) 10%, transparent); color: var(--ekdp-success);\n}\n.ekdp-ac-foot-bar { width: 100%; gap: var(--ekdp-space-2); }\n.ekdp-ac-foot-left { display: inline-flex; align-items: center; gap: var(--ekdp-space-2); }\n.ekdp-ac-foot-right { display: inline-flex; align-items: center; gap: var(--ekdp-space-2); }\n.ekdp-ac-status { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); }\n.ekdp-ac-status.is-success { color: var(--ekdp-success); }\n.ekdp-ac-status.is-warning { color: var(--ekdp-warning); }\n.ekdp-ac-status.is-error { color: var(--ekdp-danger); }\n.ekdp-ac-empty-box .ekdp-kit-empty { padding: var(--ekdp-space-4) var(--ekdp-space-3); }\n.ekdp-ac-empty-box .ekdp-kit-empty-title { font-size: var(--ekdp-text-sm); }\n.ekdp-ac-invalid-input { border-color: var(--ekdp-danger) !important; }\n@container (max-width: 560px) {\n  .ekdp-ac-number-grid { grid-template-columns: minmax(0, 1fr); }\n  .ekdp-ac-pool-card { grid-template-columns: auto minmax(0, 1fr); align-items: start; }\n  .ekdp-ac-pool-fields { grid-template-columns: minmax(0, 1fr); gap: 6px; }\n  .ekdp-ac-pool-actions { grid-column: 1 / -1; justify-content: flex-end; padding-top: 2px; }\n  .ekdp-ac-rule-head { display: none; }\n  .ekdp-ac-rule-row {\n    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);\n    grid-template-areas: "decision scope"\n      "pattern pattern"\n      "reason remove";\n  }\n}\n@media (prefers-reduced-motion: reduce) {\n  .ekdp-ac-pool-card, .ekdp-ac-icon-btn { transition: none !important; }\n}\n\n:where(.ekdp-ac-root) [hidden] { display: none !important; }\n:where(.ekdp-ac-root) .ekdp-ac-rule-controls { grid-area: remove; display: flex; gap: 3px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }\n:where(.ekdp-ac-root) .ekdp-ac-rule-row.is-rule-match { outline: 1px solid var(--ekdp-accent); outline-offset: 2px; }\n:where(.ekdp-ac-root) .ekdp-ac-comparison { max-width: 100%; min-width: 0; }\n:where(.ekdp-ac-root) .ekdp-ac-comparison pre { margin: 4px 0 8px; max-height: 12rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }\n';
+var settings_default = '.ekdp-ac-page {\n  container-type: inline-size; color: var(--ekdp-text); font-family: var(--ekdp-font-ui);\n  font-size: var(--ekdp-text-sm); line-height: 1.5; display: flex; flex-direction: column;\n  gap: var(--ekdp-space-4); width: 100%; box-sizing: border-box;\n}\n.ekdp-ac-page *, .ekdp-ac-page *::before, .ekdp-ac-page *::after { box-sizing: border-box; }\n.ekdp-ac-page-header {\n  display: flex; align-items: flex-start; gap: var(--ekdp-space-3); padding-bottom: var(--ekdp-space-3);\n  border-bottom: 1px solid var(--ekdp-line);\n}\n.ekdp-ac-page-heading { gap: 4px; min-width: 0; flex: 1 1 240px; }\n.ekdp-ac-page-title { margin: 0; font-size: 16px; font-weight: 600; color: var(--ekdp-text); }\n.ekdp-ac-page-subtitle { margin: 0; font-size: var(--ekdp-text-xs); line-height: 1.5; color: var(--ekdp-text-secondary); }\n.ekdp-ac-page-actions { display: inline-flex; align-items: center; gap: var(--ekdp-space-2); }\n.ekdp-ac-divider { height: 1px; background: var(--ekdp-line); border: 0; margin: var(--ekdp-space-1) 0; }\n.ekdp-ac-root {\n  container-type: inline-size; color: var(--ekdp-text); font-family: var(--ekdp-font-ui);\n  font-size: var(--ekdp-text-sm); line-height: 1.5; display: flex; flex-direction: column;\n  gap: var(--ekdp-space-3); width: 100%; box-sizing: border-box; outline: none;\n}\n.ekdp-ac-root *, .ekdp-ac-root *::before, .ekdp-ac-root *::after { box-sizing: border-box; }\n.ekdp-ac-section-head {\n  display: flex; align-items: center; justify-content: space-between; gap: var(--ekdp-space-2); flex-wrap: wrap;\n}\n.ekdp-ac-section-title { margin: 0; font-size: var(--ekdp-text-md); font-weight: 600; color: var(--ekdp-text); }\n.ekdp-ac-card { width: 100%; }\n.ekdp-ac-card .ekdp-kit-card-body { display: flex; flex-direction: column; gap: var(--ekdp-space-3); }\n.ekdp-ac-card .ekdp-kit-card-foot { justify-content: space-between; flex-wrap: wrap; }\n.ekdp-ac-card-head { gap: var(--ekdp-space-2); }\n.ekdp-ac-card-title-group { display: inline-flex; align-items: center; gap: var(--ekdp-space-2); min-width: 0; }\n.ekdp-ac-card-title { margin: 0; font-size: var(--ekdp-text-md); font-weight: 600; color: var(--ekdp-text); }\n.ekdp-ac-purpose { margin: 0; font-size: var(--ekdp-text-xs); line-height: 1.5; color: var(--ekdp-text-secondary); }\n.ekdp-ac-toolbar { gap: var(--ekdp-space-2); }\n.ekdp-ac-toolbar-label { font-size: var(--ekdp-text-xs); font-weight: 500; color: var(--ekdp-text-secondary); }\n.ekdp-ac-toolbar-actions { display: inline-flex; align-items: center; gap: var(--ekdp-space-1); }\n.ekdp-ac-pool-list { gap: 6px; }\n.ekdp-ac-pool-card {\n  position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px;\n  align-items: center; padding: 8px 10px; border: 1px solid var(--ekdp-line);\n  border-radius: var(--ekdp-radius-md); background: var(--ekdp-bg-secondary);\n  transition: border-color 120ms ease, background-color 120ms ease, opacity 120ms ease, box-shadow 120ms ease;\n}\n.ekdp-ac-pool-card:hover { border-color: var(--ekdp-border); }\n.ekdp-ac-pool-card:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ac-pool-card.is-default { border-color: color-mix(in srgb, var(--ekdp-accent) 38%, var(--ekdp-line)); }\n.ekdp-ac-pool-card.is-dragging { opacity: 0.45; border-style: dashed; border-color: var(--ekdp-accent); }\n.ekdp-ac-pool-card.is-drop-before {\n  border-color: var(--ekdp-accent);\n  background: color-mix(in srgb, var(--ekdp-accent) 10%, var(--ekdp-bg-secondary));\n  box-shadow: 0 -2px 0 0 var(--ekdp-accent);\n}\n.ekdp-ac-pool-card.is-drop-after {\n  border-color: var(--ekdp-accent);\n  background: color-mix(in srgb, var(--ekdp-accent) 10%, var(--ekdp-bg-secondary));\n  box-shadow: 0 2px 0 0 var(--ekdp-accent);\n}\n.ekdp-ac-pool-handle { display: inline-flex; align-items: center; gap: 6px; flex: none; }\n.ekdp-ac-grip {\n  display: inline-grid; place-items: center; width: 18px; height: 24px; color: var(--ekdp-text-muted);\n  cursor: grab; user-select: none;\n}\n.ekdp-ac-pool-card:hover .ekdp-ac-grip { color: var(--ekdp-text-secondary); }\n.ekdp-ac-grip:active { cursor: grabbing; color: var(--ekdp-text); }\n.ekdp-ac-rank {\n  display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 6px;\n  border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-sm); background: var(--ekdp-surface);\n  color: var(--ekdp-text); font-family: var(--ekdp-font-mono); font-size: 11px; font-weight: 600;\n  font-variant-numeric: tabular-nums;\n}\n.ekdp-ac-pool-card:first-child .ekdp-ac-rank {\n  border-color: color-mix(in srgb, var(--ekdp-accent) 45%, transparent);\n  background: color-mix(in srgb, var(--ekdp-accent) 14%, transparent); color: var(--ekdp-accent);\n}\n.ekdp-ac-pool-fields {\n  display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 8px; min-width: 0;\n  align-items: center;\n}\n.ekdp-ac-pool-model, .ekdp-ac-pool-desc { min-width: 0; width: 100%; }\n.ekdp-ac-pool-effort {\n  grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; min-width: 0;\n}\n.ekdp-ac-pool-effort .ekdp-kit-select { width: min(158px, 100%); min-width: 0; }\n.ekdp-ac-pool-effort .ekdp-ac-purpose { margin: 0; }\n.ekdp-ac-pool-model .ekdp-kit-select { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-ac-pool-actions { display: inline-flex; align-items: center; gap: 4px; flex: none; }\n.ekdp-ac-default-btn { min-width: 58px; }\n.ekdp-ac-icon-btn {\n  display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0;\n  border: 1px solid transparent; border-radius: var(--ekdp-radius-sm); background: transparent;\n  color: var(--ekdp-text-secondary); cursor: pointer;\n  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;\n}\n.ekdp-ac-icon-btn:hover:not(:disabled) { background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-ac-icon-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--ekdp-accent) 45%, transparent); }\n.ekdp-ac-icon-btn:disabled { opacity: 0.35; cursor: not-allowed; }\n.ekdp-ac-icon-btn.is-danger:hover:not(:disabled) {\n  background: color-mix(in srgb, var(--ekdp-danger) 14%, transparent); color: var(--ekdp-danger);\n}\n.ekdp-ac-number-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--ekdp-space-3); }\n.ekdp-ac-number-row { gap: var(--ekdp-space-2); }\n.ekdp-ac-number-input-wrap { display: inline-flex; align-items: center; gap: 6px; }\n.ekdp-ac-number-input { width: 108px !important; font-family: var(--ekdp-font-mono); font-variant-numeric: tabular-nums; }\n.ekdp-ac-unit { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); white-space: nowrap; }\n.ekdp-ac-rule-head {\n  display: grid; grid-template-columns: 92px minmax(0, 1.3fr) 96px minmax(0, 1fr) 112px; gap: 8px;\n  padding: 0 0 6px; border-bottom: 1px solid var(--ekdp-line); font-size: 11px; font-weight: 500;\n  color: var(--ekdp-text-muted);\n}\n.ekdp-ac-rule-row {\n  display: grid; grid-template-columns: 92px minmax(0, 1.3fr) 96px minmax(0, 1fr) 112px;\n  grid-template-areas: "decision pattern scope reason remove"; gap: 8px; align-items: center; padding: 8px 0;\n  border-bottom: 1px solid var(--ekdp-line);\n}\n.ekdp-ac-rule-row:last-child { border-bottom: 0; }\n.ekdp-ac-rule-decision { grid-area: decision; }\n.ekdp-ac-rule-pattern { grid-area: pattern; }\n.ekdp-ac-rule-pattern .ekdp-kit-input { font-family: var(--ekdp-font-mono); }\n.ekdp-ac-rule-scope { grid-area: scope; }\n.ekdp-ac-rule-reason { grid-area: reason; }\n.ekdp-ac-rule-remove { grid-area: remove; justify-self: end; }\n.ekdp-ac-rule-meta { grid-column: 1 / -1; gap: var(--ekdp-space-2); }\n.ekdp-ac-rule-extra { font-size: 11px; color: var(--ekdp-text-muted); }\n.ekdp-ac-hint { margin: 0; font-size: var(--ekdp-text-xs); line-height: 1.5; color: var(--ekdp-text-muted); }\n.ekdp-ac-inline-link {\n  display: inline; padding: 0; border: 0; background: none; color: var(--ekdp-accent); font: inherit;\n  text-decoration: underline; text-underline-offset: 2px; cursor: pointer;\n}\n.ekdp-ac-inline-link:hover { opacity: 0.85; }\n.ekdp-ac-issue {\n  margin: 0; padding: 6px 9px; border-radius: var(--ekdp-radius-sm);\n  background: color-mix(in srgb, var(--ekdp-danger) 12%, transparent); color: var(--ekdp-danger);\n  font-size: var(--ekdp-text-xs); line-height: 1.45; width: 100%;\n}\n.ekdp-ac-banner {\n  display: flex; align-items: flex-start; justify-content: space-between; gap: var(--ekdp-space-2);\n  padding: 8px 10px; border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-md);\n  font-size: var(--ekdp-text-xs); line-height: 1.45;\n}\n.ekdp-ac-banner-copy { gap: 2px; min-width: 0; flex: 1 1 auto; }\n.ekdp-ac-banner-title { font-weight: 600; }\n.ekdp-ac-banner-actions { display: inline-flex; align-items: center; gap: 6px; flex: none; }\n.ekdp-ac-banner.is-error {\n  border-color: color-mix(in srgb, var(--ekdp-danger) 38%, transparent);\n  background: color-mix(in srgb, var(--ekdp-danger) 10%, transparent); color: var(--ekdp-danger);\n}\n.ekdp-ac-banner.is-warning {\n  border-color: color-mix(in srgb, var(--ekdp-warning) 42%, transparent);\n  background: color-mix(in srgb, var(--ekdp-warning) 11%, transparent); color: var(--ekdp-warning);\n}\n.ekdp-ac-banner.is-success {\n  border-color: color-mix(in srgb, var(--ekdp-success) 38%, transparent);\n  background: color-mix(in srgb, var(--ekdp-success) 10%, transparent); color: var(--ekdp-success);\n}\n.ekdp-ac-foot-bar { width: 100%; gap: var(--ekdp-space-2); }\n.ekdp-ac-foot-left { display: inline-flex; align-items: center; gap: var(--ekdp-space-2); }\n.ekdp-ac-foot-right { display: inline-flex; align-items: center; gap: var(--ekdp-space-2); }\n.ekdp-ac-status { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); }\n.ekdp-ac-status.is-success { color: var(--ekdp-success); }\n.ekdp-ac-status.is-warning { color: var(--ekdp-warning); }\n.ekdp-ac-status.is-error { color: var(--ekdp-danger); }\n.ekdp-ac-empty-box .ekdp-kit-empty { padding: var(--ekdp-space-4) var(--ekdp-space-3); }\n.ekdp-ac-empty-box .ekdp-kit-empty-title { font-size: var(--ekdp-text-sm); }\n.ekdp-ac-invalid-input { border-color: var(--ekdp-danger) !important; }\n@container (max-width: 560px) {\n  .ekdp-ac-number-grid { grid-template-columns: minmax(0, 1fr); }\n  .ekdp-ac-pool-card { grid-template-columns: auto minmax(0, 1fr); align-items: start; }\n  .ekdp-ac-pool-fields { grid-template-columns: minmax(0, 1fr); gap: 6px; }\n  .ekdp-ac-pool-actions { grid-column: 1 / -1; justify-content: flex-end; padding-top: 2px; }\n  .ekdp-ac-rule-head { display: none; }\n  .ekdp-ac-rule-row {\n    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);\n    grid-template-areas: "decision scope"\n      "pattern pattern"\n      "reason remove";\n  }\n}\n@media (prefers-reduced-motion: reduce) {\n  .ekdp-ac-pool-card, .ekdp-ac-icon-btn { transition: none !important; }\n}\n\n:where(.ekdp-ac-root) [hidden] { display: none !important; }\n:where(.ekdp-ac-root) .ekdp-ac-rule-controls { grid-area: remove; display: flex; gap: 3px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }\n:where(.ekdp-ac-root) .ekdp-ac-rule-row.is-rule-match { outline: 1px solid var(--ekdp-accent); outline-offset: 2px; }\n:where(.ekdp-ac-root) .ekdp-ac-comparison { max-width: 100%; min-width: 0; }\n:where(.ekdp-ac-root) .ekdp-ac-comparison pre { margin: 4px 0 8px; max-height: 12rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }\n';
 
 // plugins/agent-config-src/src/ui/shared.js
 var STYLE_ATTR = "data-ekdp-ac-styles";
@@ -284,6 +284,10 @@ function cloneRuleRow(rule) {
 function normalizePoolResponse(raw) {
   if (raw && typeof raw === "object" && raw[NORMALIZED_POOL] === true) {
     const result2 = {
+      effortAliases: raw.effortAliases,
+      effortNotice: raw.effortNotice,
+      effortActive: raw.effortActive,
+      effortOptions: raw.effortOptions,
       revision: raw.revision,
       entries: Array.isArray(raw.entries) ? raw.entries.map((item) => ({ ...item })) : [],
       defaultModel: raw.defaultModel,
@@ -302,7 +306,8 @@ function normalizePoolResponse(raw) {
       const key = typeof item.key === "string" ? item.key.trim() : "";
       const desc = typeof item.desc === "string" ? item.desc : typeof item.description === "string" ? item.description : "";
       if (key || desc) {
-        entries.push({ id: nextRowId("pool"), key, desc });
+        const effort = data.fixedEfforts?.[key];
+        entries.push({ id: nextRowId("pool"), key, desc, effort: typeof effort === "string" ? effort : "" });
       }
     }
   }
@@ -311,6 +316,10 @@ function normalizePoolResponse(raw) {
   const result = {
     revision: typeof data.revision === "string" ? data.revision : data.revision != null ? String(data.revision) : "",
     entries,
+    effortAliases: data.effortAliases ?? {},
+    effortNotice: typeof data.effortNotice === "string" ? data.effortNotice : "",
+    effortActive: data.effortActive === true,
+    effortOptions: data.effortOptions ?? {},
     defaultModel: typeof data.defaultModel === "string" ? data.defaultModel.trim() : "",
     timeoutText: timeoutSecondsText(timeoutMs),
     stepsText: Number.isFinite(stepsNum) && stepsNum > 0 ? String(Math.round(stepsNum)) : "",
@@ -627,7 +636,7 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
     }
   }
   function refreshPoolDirty() {
-    const entries = (list) => list.map(({ key, desc }) => [key.trim(), desc.trim()]);
+    const entries = (list) => list.map(({ key, desc, effort }) => [key.trim(), desc.trim(), effort || ""]);
     const current = state.remote ?? { entries: [], defaultModel: "" };
     const base = state.poolBase ?? current;
     const dirty = JSON.stringify(entries(state.entries)) !== JSON.stringify(entries(base.entries)) || resolveEffectiveDefaultModel(state.entries, state.defaultModel) !== resolveEffectiveDefaultModel(base.entries, base.defaultModel);
@@ -684,7 +693,8 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
         preserveTimeoutDraft: preserve && state.timeoutDirty,
         preserveStepsDraft: preserve && state.stepsDirty
       });
-      const options2 = models.items ?? state.modelOptions;
+      const aliases = new Set(Object.values(state.remote?.effortAliases ?? {}));
+      const options2 = (models.items ?? state.modelOptions).filter((item) => !aliases.has(item.key));
       state.modelOptions = options2;
       state.modelKeys = new Set(options2.map((model) => model.key));
       state.selectOptions = [{ value: "", label: "选择模型" }, ...options2.map((model) => ({ value: model.key, label: model.label }))];
@@ -711,7 +721,7 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
             const raw = await ctx.core.request("agents.pool.get");
             if (disposed) return null;
             const snapshot = normalizePoolResponse(raw);
-            return { revision: snapshot.revision, value: sectionKey === "pool" ? { entries: snapshot.entries.map(({ key, desc }) => ({ key, desc })), defaultModel: snapshot.defaultModel } : snapshot[`${sectionKey}Text`] };
+            return { revision: snapshot.revision, value: sectionKey === "pool" ? { entries: snapshot.entries.map(({ key, desc, effort }) => ({ key, desc, effort })), defaultModel: snapshot.defaultModel } : snapshot[`${sectionKey}Text`] };
           } catch (cause) {
             if (!disposed) {
               state.banner = { tone: "error", title: "对比失败", message: errorMessage(cause) };
@@ -720,7 +730,7 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
             return null;
           }
         },
-        draft: () => sectionKey === "pool" ? { entries: state.entries.map(({ key, desc }) => ({ key, desc })), defaultModel: state.defaultModel } : state[`${sectionKey}Text`],
+        draft: () => sectionKey === "pool" ? { entries: state.entries.map(({ key, desc, effort }) => ({ key, desc, effort })), defaultModel: state.defaultModel } : state[`${sectionKey}Text`],
         retry
       });
     } else {
@@ -734,8 +744,12 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
     if (sectionKey === "timeout") state.timeoutNotice = null;
     if (sectionKey === "steps") state.stepsNotice = null;
   }
+  function canSavePool() {
+    const remote = state.remote;
+    return state.poolDirty || Boolean(remote?.effortActive && remote.effortNotice && remote.entries.some((row) => row.effort));
+  }
   async function savePool(forceRevision) {
-    if (disposed || state.saving || !state.poolDirty) return;
+    if (disposed || state.saving || !canSavePool()) return;
     const issue = validatePoolEntries(state.entries);
     if (issue) return;
     beginSave("pool");
@@ -751,6 +765,9 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
       const defaultModel = isClearing ? "" : resolveEffectiveDefaultModel(cleaned, state.defaultModel);
       const sentRevision = forceRevision ?? state.baseRevision.pool ?? state.remote?.revision;
       const payload = isClearing ? { revision: sentRevision, clearPool: true, entries: [] } : { revision: sentRevision, clearPool: false, entries: cleaned, defaultModel };
+      if (!isClearing && (state.remote?.effortActive || state.remote?.entries.some((entry) => entry.effort))) {
+        payload.fixedEfforts = Object.fromEntries(state.entries.filter((row) => row.effort).map((row) => [row.key.trim(), row.effort]));
+      }
       const res = await ctx.core.request("agents.pool.set", payload);
       if (disposed) return;
       const snap = applyPoolSnapshot(res, {
@@ -1003,6 +1020,8 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
     poolBody.append(poolHead);
     const poolPurpose = createNode(doc, "p", "ekdp-ac-purpose", "子代理按优先级顺位从模型池中选择模型；可设置默认模型、编辑用途说明，支持拖拽或上下箭头排序。清空后保存将改为跟随调用方模型。");
     poolBody.append(poolPurpose);
+    const active = state.remote?.effortActive === true;
+    poolBody.append(createNode(doc, "p", "ekdp-ac-purpose", state.remote?.effortNotice || (active ? "固定强度会创建子代理专用模型，保留原供应商和模型。上方官方强度请保持为「模型默认」。取消全部固定后恢复原统一强度。" : "当前核心未启用逐模型思考强度，固定值暂不生效。")));
     const poolToolbar = createNode(doc, "div", "ekdp-ac-toolbar ekdp-p-row ekdp-p-wrap ekdp-p-between");
     const poolLabel = createNode(doc, "span", "ekdp-ac-toolbar-label", state.entries.length > 0 ? `池内模型（按优先级从高到低，共 ${state.entries.length} 项）` : "池内模型（按优先级从高到低）");
     const poolToolbarActions = createNode(doc, "div", "ekdp-ac-toolbar-actions ekdp-p-wrap");
@@ -1044,7 +1063,7 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
       variant: "primary",
       size: "sm",
       loading: state.saving === "pool",
-      disabled: Boolean(state.saving) || !state.poolDirty || Boolean(poolIssue),
+      disabled: Boolean(state.saving) || !canSavePool() || Boolean(poolIssue),
       onClick: () => void savePool()
     });
     contentDisposers.push(() => poolSaveBtn.dispose?.());
@@ -1053,7 +1072,7 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
       poolIssueEl.hidden = !nextIssue;
       poolIssueEl.textContent = nextIssue || "";
       poolDirtyBadge.style.display = state.poolDirty ? "" : "none";
-      setButtonDisabled(poolSaveBtn, Boolean(state.saving) || !state.poolDirty || Boolean(nextIssue));
+      setButtonDisabled(poolSaveBtn, Boolean(state.saving) || !canSavePool() || Boolean(nextIssue));
       updateFooter();
     };
     if (state.entries.length === 0) {
@@ -1180,6 +1199,7 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
           ariaLabel: `第 ${index + 1} 位子代理模型`,
           onChange: (nextKey) => {
             const wasDefault = entry.key.trim() && entry.key.trim() === effectiveDefault;
+            if (entry.key !== nextKey) entry.effort = "";
             entry.key = nextKey;
             if (wasDefault) {
               state.defaultModel = nextKey.trim();
@@ -1206,7 +1226,41 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
         });
         contentDisposers.push(() => descInput.dispose?.());
         descWrap.append(descInput);
-        fields.append(modelWrap, descWrap);
+        const effortWrap = createNode(doc, "div", "ekdp-ac-pool-effort");
+        const declared = state.remote?.effortOptions?.[trimmedKey];
+        const levels = active && Array.isArray(declared) ? declared : [];
+        const options2 = [{ value: "", label: "跟随官方" }, ...levels.map((level) => ({
+          value: level,
+          label: `固定 ${level[0].toUpperCase()}${level.slice(1)}`
+        }))];
+        if (entry.effort && !levels.includes(entry.effort)) {
+          options2.push({ value: entry.effort, label: `${entry.effort}（${active ? "已不支持" : "未生效"}）` });
+        }
+        const effortSelect = kit.createSelect({
+          value: entry.effort || "",
+          options: options2,
+          ariaLabel: `${trimmedKey || "模型"} 的思考强度`,
+          disabled: Boolean(state.saving) || !levels.length && !entry.effort,
+          onChange: (level) => {
+            if (level && !levels.includes(level)) return;
+            entry.effort = level;
+            refreshPoolDirty();
+            syncPoolLiveState();
+          }
+        });
+        contentDisposers.push(() => effortSelect.dispose?.());
+        effortWrap.append(createNode(doc, "span", "ekdp-ac-toolbar-label", "思考强度"), effortSelect);
+        if (active && trimmedKey && !levels.length) {
+          effortWrap.append(createNode(doc, "span", "ekdp-ac-purpose", "模型未声明可选等级"));
+        }
+        const alias = state.remote?.effortAliases?.[trimmedKey];
+        if (typeof alias === "string") {
+          const id = createNode(doc, "span", "ekdp-ac-purpose", `当前派发 ID　${alias}`);
+          id.style.overflowWrap = "anywhere";
+          id.style.userSelect = "text";
+          effortWrap.append(id);
+        }
+        fields.append(modelWrap, descWrap, effortWrap);
         const actions = createNode(doc, "div", "ekdp-ac-pool-actions");
         if (isDefault) {
           const defBadge = kit.createBadge({ label: "默认", tone: "info" });

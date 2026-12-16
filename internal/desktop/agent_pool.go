@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ type agentPoolEntry struct {
 }
 
 type agentPoolSnapshot struct {
+	agentEffortState
 	Revision        string           `json:"revision"`
 	Entries         []agentPoolEntry `json:"entries"`
 	DefaultModel    string           `json:"defaultModel"`
@@ -28,6 +30,7 @@ type agentPoolSnapshot struct {
 }
 
 type agentPoolSetResult struct {
+	agentEffortState
 	Revision        string           `json:"revision"`
 	Entries         []agentPoolEntry `json:"entries"`
 	DefaultModel    string           `json:"defaultModel"`
@@ -293,13 +296,16 @@ func (s *NativeService) agentsPoolGet(ctx context.Context) (any, error) {
 	timeoutMs := readAgentIntConfig(root, "subagent", "timeout_ms", "timeoutMs")
 	timeoutMinutes := timeoutMs / 60000
 	maxStepsPerTurn := readAgentIntConfig(root, "loop_control", "max_steps_per_turn", "maxStepsPerTurn", "max_steps_per_run")
+	efforts := readPoolEfforts(root, entries)
+	logical, logicalDefault := efforts.logical(entries, defaultModel)
 	return agentPoolSnapshot{
-		Revision:        agentPoolRevision(entries, defaultModel, timeoutMs, maxStepsPerTurn),
-		Entries:         entries,
-		DefaultModel:    defaultModel,
-		TimeoutMinutes:  timeoutMinutes,
-		TimeoutMs:       timeoutMs,
-		MaxStepsPerTurn: maxStepsPerTurn,
+		agentEffortState: efforts,
+		Revision:         efforts.revision(agentPoolRevision(entries, defaultModel, timeoutMs, maxStepsPerTurn)),
+		Entries:          logical,
+		DefaultModel:     logicalDefault,
+		TimeoutMinutes:   timeoutMinutes,
+		TimeoutMs:        timeoutMs,
+		MaxStepsPerTurn:  maxStepsPerTurn,
 	}, nil
 }
 
@@ -353,7 +359,7 @@ func agentInputInt(raw any, present bool, name string, min, max int) (int, bool,
 func agentPoolSetPayload(input map[string]any) (agentPoolSetRequest, error) {
 	request := agentPoolSetRequest{}
 	allowed := map[string]bool{
-		"revision": true, "entries": true, "defaultModel": true,
+		"revision": true, "entries": true, "defaultModel": true, "fixedEfforts": true,
 		"clearPool": true, "timeoutMinutes": true, "timeoutMs": true, "maxStepsPerTurn": true,
 		"clearTimeout": true, "clearMaxSteps": true,
 	}
@@ -701,7 +707,9 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 	origStepsField := readAgentRawIntField(root, "loop_control", "max_steps_per_turn", "maxStepsPerTurn", "max_steps_per_run")
 	timeoutMs := readAgentIntConfig(root, "subagent", "timeout_ms", "timeoutMs")
 	maxStepsPerTurn := readAgentIntConfig(root, "loop_control", "max_steps_per_turn", "maxStepsPerTurn", "max_steps_per_run")
-	live := agentPoolRevision(entries, parsed.DefaultModel, timeoutMs, maxStepsPerTurn)
+	efforts := readPoolEfforts(root, entries)
+	logical, logicalDefault := efforts.logical(entries, parsed.DefaultModel)
+	live := efforts.revision(agentPoolRevision(entries, parsed.DefaultModel, timeoutMs, maxStepsPerTurn))
 	if request.Revision == "" || request.Revision != live {
 		return nil, agentConfigConflict()
 	}
@@ -717,7 +725,7 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 		}
 		return fmt.Errorf("defaultModel %s 不在 entries 中", defaultModel)
 	}
-	targetForDefaultCheck := entries
+	targetForDefaultCheck := logical
 	if request.HasEntries {
 		targetForDefaultCheck = request.Entries
 	}
@@ -730,7 +738,7 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 		}
 	}
 
-	patch, expectedEntries, expectedDefault, needsReset, err := buildAgentPoolPatch(request, secondary, entries, parsed.DefaultModel)
+	patch, expectedEntries, expectedDefault, needsReset, err := buildAgentPoolPatch(request, secondary, logical, logicalDefault)
 	if err != nil {
 		return nil, &NativeError{Code: "AGENT_CONFIG_INVALID", Message: err.Error(), Status: http.StatusBadRequest}
 	}
@@ -738,6 +746,21 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 		return nil, &NativeError{Code: "AGENT_CONFIG_INVALID", Message: "没有需要保存的改动", Status: http.StatusBadRequest}
 	}
 
+	_, editsPool := patch["secondary_model"]
+	if editsPool {
+		expectedEntries, expectedDefault, err = efforts.bind(input, expectedEntries, expectedDefault)
+		if err != nil {
+			return nil, &NativeError{Code: "AGENT_CONFIG_INVALID", Message: err.Error(), Status: http.StatusBadRequest}
+		}
+	} else {
+		if _, present := input["fixedEfforts"]; present {
+			return nil, &NativeError{Code: "AGENT_CONFIG_INVALID", Message: "请同时提交模型池", Status: http.StatusBadRequest}
+		}
+		expectedEntries, expectedDefault = entries, parsed.DefaultModel
+	}
+	manageEfforts := editsPool && (len(efforts.Aliases) > 0 || hasEffortAliases(expectedEntries))
+	needsReset = needsReset || manageEfforts
+	afterEfforts := efforts
 	hasExistingSecondary := len(secondary) > 0 && string(secondary) != "null"
 	needsTOMLReplace := needsReset || (request.ClearPool && hasExistingSecondary) || (request.ClearTimeout && origTimeoutField.present) || (request.ClearMaxSteps && origStepsField.present)
 
@@ -770,6 +793,7 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 		}
 		afterParsed := decodeAgentSecondaryModel(afterSecondary)
 		afterEntries := orderedModelEntries(afterParsed.Models)
+		afterEfforts = readPoolEfforts(afterRoot, afterEntries)
 		afterTimeoutMs := readAgentIntConfig(afterRoot, "subagent", "timeout_ms", "timeoutMs")
 		afterSteps := readAgentIntConfig(afterRoot, "loop_control", "max_steps_per_turn", "maxStepsPerTurn", "max_steps_per_run")
 		afterRawTimeout := readAgentRawIntField(afterRoot, "subagent", "timeout_ms", "timeoutMs")
@@ -884,6 +908,9 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 		}
 
 		rewrittenTOML, rewriteErr := rewriteAgentPoolConfigTOMLWithRuntime(originalTOML, request.ClearPool, expectedEntries, expectedDefault, runtimePatches)
+		if rewriteErr == nil && manageEfforts {
+			rewrittenTOML, rewriteErr = efforts.rewrite(rewrittenTOML, expectedEntries, origDoc)
+		}
 		if rewriteErr != nil {
 			return nil, &NativeError{Code: "AGENT_CONFIG_INVALID", Message: rewriteErr.Error(), Status: http.StatusBadRequest}
 		}
@@ -901,7 +928,7 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 				var targetTOML []byte
 				if bytes.Equal(currentDisk, rewrittenTOML) {
 					targetTOML = originalTOML
-				} else if sameManagedTOMLState(currentDisk, rewrittenTOML, runtimePatches) {
+				} else if !manageEfforts && sameManagedTOMLState(currentDisk, rewrittenTOML, runtimePatches) {
 					merged, mergeErr := rewriteAgentPoolConfigTOMLWithRuntime(currentDisk, !hasExistingSecondary, entries, parsed.DefaultModel, rollbackRuntimePatches)
 					if mergeErr != nil {
 						return fmt.Errorf("合并恢复原配置失败：%w", mergeErr)
@@ -986,6 +1013,13 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 			} else {
 				afterEntries, afterDefault, afterTimeoutMs, afterSteps = ae, ad, at, as
 				poolMatched := sameAgentEntries(expectedEntries, afterEntries) && expectedDefault == afterDefault
+				if manageEfforts {
+					if hasEffortAliases(expectedEntries) {
+						poolMatched = poolMatched && afterEfforts.Notice == "" && afterEfforts.Active && maps.Equal(afterEfforts.Fixed, efforts.pending)
+					} else {
+						poolMatched = poolMatched && afterEfforts.common == efforts.original
+					}
+				}
 				timeoutMatched := true
 				if request.ClearTimeout {
 					timeoutMatched = !curTimeout.present && afterTimeoutMs == 0
@@ -1062,14 +1096,16 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 		}
 	}
 
+	logical, logicalDefault = afterEfforts.logical(afterEntries, afterDefault)
 	return agentPoolSetResult{
-		Revision:        agentPoolRevision(afterEntries, afterDefault, afterTimeoutMs, afterSteps),
-		Entries:         afterEntries,
-		DefaultModel:    afterDefault,
-		TimeoutMinutes:  afterTimeoutMs / 60000,
-		TimeoutMs:       afterTimeoutMs,
-		MaxStepsPerTurn: afterSteps,
-		ReadbackMatched: true,
+		agentEffortState: afterEfforts,
+		Revision:         afterEfforts.revision(agentPoolRevision(afterEntries, afterDefault, afterTimeoutMs, afterSteps)),
+		Entries:          logical,
+		DefaultModel:     logicalDefault,
+		TimeoutMinutes:   afterTimeoutMs / 60000,
+		TimeoutMs:        afterTimeoutMs,
+		MaxStepsPerTurn:  afterSteps,
+		ReadbackMatched:  true,
 	}, nil
 }
 

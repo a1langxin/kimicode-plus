@@ -76,6 +76,11 @@
   align-items: center;
 }
 .ekdp-ac-pool-model, .ekdp-ac-pool-desc { min-width: 0; width: 100%; }
+.ekdp-ac-pool-effort {
+  grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; min-width: 0;
+}
+.ekdp-ac-pool-effort .ekdp-kit-select { width: min(158px, 100%); min-width: 0; }
+.ekdp-ac-pool-effort .ekdp-ac-purpose { margin: 0; }
 .ekdp-ac-pool-model .ekdp-kit-select { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ekdp-ac-pool-actions { display: inline-flex; align-items: center; gap: 4px; flex: none; }
 .ekdp-ac-default-btn { min-width: 58px; }

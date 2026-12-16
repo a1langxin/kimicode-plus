@@ -1,6 +1,6 @@
 # 子代理与权限维护交接
 
-`kimicode-plus.agent-config` 1.0.3 是默认内嵌的官方插件，也支持独立签名热更新。最低核心版本为 `0.2.15`，使用 API v2 的 inline 模式。设置页和官方 `agent-subagent`、`agent-permissions` 槽共用同一个 `renderer.js` 产物。
+`kimicode-plus.agent-config` 1.0.4 是本地修改版的内嵌插件，清单最低核心版本为 `0.2.28`，使用 API v2 的 inline 模式。逐模型思考强度依赖 `0.2.28+local.3` 的 `agents.pool.get/set` 扩展和官方内置后端。子代理专用模型由核心维护，插件提交原始模型键及 `fixedEfforts`。设置页和官方 `agent-subagent`、`agent-permissions` 槽共用同一个 `renderer.js` 产物。
 
 ## 源码和契约
 
