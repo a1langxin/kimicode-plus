@@ -236,6 +236,7 @@ export interface PluginRecord extends PluginUpstream {
   hasSettings?: boolean;
   apiVersion?: number;
   official?: boolean;
+  defaultInstalled?: boolean;
   hasNotice?: boolean;
   category?: string;
   entryHint?: string;
@@ -247,11 +248,7 @@ export interface PluginRecord extends PluginUpstream {
   updatedAt?: string;
   /** Only present in the enable response: the renderer identity token. */
   token?: string;
-  /**
-   * A bundled plugin the user uninstalled. It is listed only so the page can
-   * offer to restore the embedded copy; it has no files, no capabilities and is
-   * never running.
-   */
+  /** Uninstalled placeholder for an embedded copy. Its version is the removed version. */
   restorable?: boolean;
 }
 

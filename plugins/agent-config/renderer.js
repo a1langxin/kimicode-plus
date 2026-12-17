@@ -284,16 +284,8 @@ function cloneRuleRow(rule) {
 function normalizePoolResponse(raw) {
   if (raw && typeof raw === "object" && raw[NORMALIZED_POOL] === true) {
     const result2 = {
-      effortAliases: raw.effortAliases,
-      effortNotice: raw.effortNotice,
-      effortActive: raw.effortActive,
-      effortOptions: raw.effortOptions,
-      revision: raw.revision,
-      entries: Array.isArray(raw.entries) ? raw.entries.map((item) => ({ ...item })) : [],
-      defaultModel: raw.defaultModel,
-      timeoutText: raw.timeoutText,
-      stepsText: raw.stepsText,
-      readbackMatched: raw.readbackMatched
+      ...raw,
+      entries: raw.entries.map((item) => ({ ...item }))
     };
     Object.defineProperty(result2, NORMALIZED_POOL, { value: true });
     return result2;
@@ -316,7 +308,13 @@ function normalizePoolResponse(raw) {
   const result = {
     revision: typeof data.revision === "string" ? data.revision : data.revision != null ? String(data.revision) : "",
     entries,
-    effortAliases: data.effortAliases ?? {},
+    legacyModelIds: data.legacyModelIds ?? Object.values(data.effortAliases ?? {}),
+    recoverableModelIds: data.recoverableModelIds ?? {},
+    legacyCore: Boolean(data.effortAliases && data.effortMode !== "model"),
+    needsMigration: Object.keys(data.legacyPoolIds ?? {}).length > 0,
+    modelDefaults: data.modelDefaults ?? {},
+    modelEfforts: data.modelEfforts ?? data.fixedEfforts ?? {},
+    commonEffort: data.commonEffort ?? "",
     effortNotice: typeof data.effortNotice === "string" ? data.effortNotice : "",
     effortActive: data.effortActive === true,
     effortOptions: data.effortOptions ?? {},
@@ -445,6 +443,10 @@ function validateNumberInput(savedValue, text, min, max, unit) {
   }
   return null;
 }
+function recoveryKeys(state) {
+  const available = new Set(Object.values(state.remote?.recoverableModelIds ?? {}));
+  return state.entries.map((row) => row.key.trim()).filter((key) => available.has(key));
+}
 function validatePoolEntries(entries) {
   const keys = entries.map((item) => item.key.trim()).filter(Boolean);
   if (keys.length !== entries.length) return "每一行都要选择模型，或移除空行。";
@@ -464,6 +466,595 @@ function reorderList(entries, sourceId, targetId, position) {
   return next;
 }
 
+// plugins/agent-config-src/src/ui/pool-rows.js
+function renderPoolRows({
+  doc,
+  kit,
+  state,
+  contentDisposers,
+  render,
+  isDisposed,
+  refreshPoolDirty,
+  syncPoolLiveState,
+  effectiveDefault,
+  active,
+  poolBody
+}) {
+  function movePoolEntry(id, delta) {
+    const index = state.entries.findIndex((item) => item.id === id);
+    const target = index + delta;
+    if (index === -1 || target < 0 || target >= state.entries.length) return;
+    const next = state.entries.slice();
+    const [moved] = next.splice(index, 1);
+    if (!moved) return;
+    next.splice(target, 0, moved);
+    state.entries = next;
+    refreshPoolDirty();
+    state.pendingFocusEntryId = id;
+    render();
+  }
+  const poolList = createNode(doc, "div", "ekdp-ac-pool-list ekdp-p-col");
+  poolList.setAttribute("role", "list");
+  poolList.setAttribute("aria-label", "子代理模型优先级列表");
+  const clearDropClasses = () => {
+    for (const node of poolList.querySelectorAll(".ekdp-ac-pool-card")) {
+      node.classList.remove("is-dragging", "is-drop-before", "is-drop-after");
+    }
+  };
+  const createIconButton = ({ danger = false, disabled, label, title, icon, onClick }) => {
+    const button = doc.createElement("button");
+    button.type = "button";
+    button.className = `ekdp-ac-icon-btn${danger ? " is-danger" : ""}`;
+    button.disabled = disabled;
+    button.setAttribute("aria-label", label);
+    button.title = title;
+    button.append(createSvgIcon(doc, icon));
+    button.addEventListener("click", onClick);
+    contentDisposers.push(() => button.removeEventListener("click", onClick));
+    return button;
+  };
+  state.entries.forEach((entry, index) => {
+    const trimmedKey = entry.key.trim();
+    const isDefault = Boolean(trimmedKey) && trimmedKey === effectiveDefault;
+    const card = doc.createElement("div");
+    card.className = `ekdp-ac-pool-card${isDefault ? " is-default" : ""}`;
+    card.setAttribute("role", "listitem");
+    card.setAttribute("tabindex", "0");
+    card.dataset.entryId = entry.id;
+    const onDragStart = (event) => {
+      if (state.saving) {
+        event.preventDefault();
+        return;
+      }
+      state.draggingId = entry.id;
+      card.classList.add("is-dragging");
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", entry.id);
+      }
+    };
+    const onDragOver = (event) => {
+      if (!state.draggingId || state.draggingId === entry.id) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+      const rect = card.getBoundingClientRect();
+      const position = event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+      state.dropTarget = { id: entry.id, position };
+      card.classList.toggle("is-drop-before", position === "before");
+      card.classList.toggle("is-drop-after", position === "after");
+    };
+    const onDragLeave = (event) => {
+      if (!card.contains(event.relatedTarget)) {
+        card.classList.remove("is-drop-before", "is-drop-after");
+        if (state.dropTarget?.id === entry.id) state.dropTarget = null;
+      }
+    };
+    const onDrop = (event) => {
+      if (!state.draggingId) return;
+      event.preventDefault();
+      const sourceId = state.draggingId;
+      const position = state.dropTarget?.id === entry.id ? state.dropTarget.position : "before";
+      state.draggingId = null;
+      state.dropTarget = null;
+      clearDropClasses();
+      if (sourceId && sourceId !== entry.id) {
+        state.entries = reorderList(state.entries, sourceId, entry.id, position);
+        refreshPoolDirty();
+        render();
+      }
+    };
+    const onDragEnd = () => {
+      state.draggingId = null;
+      state.dropTarget = null;
+      clearDropClasses();
+    };
+    const onKeyDown = (event) => {
+      if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+        event.preventDefault();
+        movePoolEntry(entry.id, event.key === "ArrowUp" ? -1 : 1);
+      }
+    };
+    card.addEventListener("dragover", onDragOver);
+    card.addEventListener("dragleave", onDragLeave);
+    card.addEventListener("drop", onDrop);
+    card.addEventListener("keydown", onKeyDown);
+    contentDisposers.push(() => {
+      card.removeEventListener("dragover", onDragOver);
+      card.removeEventListener("dragleave", onDragLeave);
+      card.removeEventListener("drop", onDrop);
+      card.removeEventListener("keydown", onKeyDown);
+    });
+    const handle = createNode(doc, "div", "ekdp-ac-pool-handle");
+    const grip = createNode(doc, "span", "ekdp-ac-grip");
+    grip.draggable = !state.saving;
+    grip.addEventListener("dragstart", onDragStart);
+    grip.addEventListener("dragend", onDragEnd);
+    grip.title = "拖动调整优先级顺位（也支持 Alt+↑ / ↓）";
+    grip.setAttribute("aria-hidden", "true");
+    grip.append(createSvgIcon(doc, "grip"));
+    const rank = createNode(doc, "span", "ekdp-ac-rank");
+    rank.title = `优先级第 ${index + 1} 位`;
+    rank.textContent = String(index + 1);
+    handle.append(grip, rank);
+    const fields = createNode(doc, "div", "ekdp-ac-pool-fields");
+    const modelWrap = createNode(doc, "div", "ekdp-ac-pool-model");
+    const selectOptions = trimmedKey && !state.modelKeys.has(trimmedKey) ? [state.selectOptions[0], { value: trimmedKey, label: `${trimmedKey}（模型缺失）` }, ...state.selectOptions.slice(1)] : state.selectOptions;
+    const modelSelect = kit.createSelect({
+      value: entry.key,
+      options: selectOptions,
+      disabled: Boolean(state.saving),
+      ariaLabel: `第 ${index + 1} 位子代理模型`,
+      onChange: (nextKey) => {
+        const wasDefault = entry.key.trim() && entry.key.trim() === effectiveDefault;
+        if (entry.key !== nextKey) entry.effort = state.remote?.modelEfforts?.[nextKey] || "";
+        entry.key = nextKey;
+        if (wasDefault) {
+          state.defaultModel = nextKey.trim();
+        }
+        refreshPoolDirty();
+        render();
+      }
+    });
+    contentDisposers.push(() => modelSelect.dispose?.());
+    modelWrap.append(modelSelect);
+    const descWrap = createNode(doc, "div", "ekdp-ac-pool-desc");
+    const descInput = kit.createInput({
+      value: entry.desc,
+      placeholder: "用途说明（例如 日常实现 / 深度审查）",
+      disabled: Boolean(state.saving),
+      ariaLabel: `${entry.key || "模型"} 的用途说明`,
+      onInput: (nextVal) => {
+        entry.desc = nextVal;
+        refreshPoolDirty();
+        syncPoolLiveState();
+      }
+    });
+    contentDisposers.push(() => descInput.dispose?.());
+    descWrap.append(descInput);
+    const effortWrap = createNode(doc, "div", "ekdp-ac-pool-effort");
+    const declared = state.remote?.effortOptions?.[trimmedKey];
+    const levels = active && Array.isArray(declared) ? declared : [];
+    const base = state.remote?.modelDefaults?.[trimmedKey];
+    const options = [{ value: "", label: base ? `模型默认（${base}）` : "模型默认" }, ...levels.map((level) => ({
+      value: level,
+      label: `固定 ${level[0].toUpperCase()}${level.slice(1)}`
+    }))];
+    if (entry.effort && !levels.includes(entry.effort)) {
+      const reason = !active ? "未生效" : levels.length ? "已不支持" : "档位待核对";
+      options.push({ value: entry.effort, label: `${entry.effort}（${reason}）` });
+    }
+    const effortSelect = kit.createSelect({
+      value: entry.effort || "",
+      options,
+      ariaLabel: `${trimmedKey || "模型"} 的思考强度`,
+      disabled: Boolean(state.saving) || !levels.length && !entry.effort,
+      onChange: (level) => {
+        if (level && !levels.includes(level)) return;
+        entry.effort = level;
+        refreshPoolDirty();
+        syncPoolLiveState();
+      }
+    });
+    contentDisposers.push(() => effortSelect.dispose?.());
+    effortWrap.append(createNode(doc, "span", "ekdp-ac-toolbar-label", "思考强度"), effortSelect);
+    if (active && trimmedKey && !levels.length) {
+      const message = state.modelKeys.has(trimmedKey) ? "请在模型管理中配置可选档位" : "请核对供应商和模型编号";
+      const help = createNode(doc, "span", "ekdp-ac-purpose", message);
+      help.id = `${entry.id}-effort-help`;
+      effortSelect.setAttribute("aria-describedby", help.id);
+      effortWrap.append(help);
+    }
+    fields.append(modelWrap, descWrap, effortWrap);
+    const actions = createNode(doc, "div", "ekdp-ac-pool-actions");
+    if (isDefault) {
+      const defBadge = kit.createBadge({ label: "默认", tone: "info" });
+      defBadge.title = "当前默认子代理模型";
+      contentDisposers.push(() => defBadge.dispose?.());
+      actions.append(defBadge);
+    } else {
+      const setDefBtn = kit.createButton({
+        label: "设为默认",
+        variant: "ghost",
+        size: "sm",
+        disabled: Boolean(state.saving) || !trimmedKey,
+        ariaLabel: `将 ${trimmedKey || "当前模型"} 设为默认`,
+        onClick: () => {
+          state.defaultModel = trimmedKey;
+          refreshPoolDirty();
+          render();
+        }
+      });
+      setDefBtn.classList.add("ekdp-ac-default-btn");
+      contentDisposers.push(() => setDefBtn.dispose?.());
+      actions.append(setDefBtn);
+    }
+    const upBtn = createIconButton({
+      disabled: Boolean(state.saving) || index === 0,
+      label: "上移优先级",
+      title: "上移优先级 (Alt+↑)",
+      icon: "up",
+      onClick: () => movePoolEntry(entry.id, -1)
+    });
+    const downBtn = createIconButton({
+      disabled: Boolean(state.saving) || index === state.entries.length - 1,
+      label: "下移优先级",
+      title: "下移优先级 (Alt+↓)",
+      icon: "down",
+      onClick: () => movePoolEntry(entry.id, 1)
+    });
+    const onDel = () => {
+      state.entries = state.entries.filter((item) => item.id !== entry.id);
+      if (state.defaultModel === entry.key.trim()) {
+        state.defaultModel = resolveEffectiveDefaultModel(state.entries, "");
+      }
+      refreshPoolDirty();
+      render();
+    };
+    const delBtn = createIconButton({
+      danger: true,
+      disabled: Boolean(state.saving),
+      label: "移除这个模型",
+      title: "移除这个模型",
+      icon: "trash",
+      onClick: onDel
+    });
+    actions.append(upBtn, downBtn, delBtn);
+    card.append(handle, fields, actions);
+    poolList.append(card);
+  });
+  poolBody.append(poolList);
+  if (state.pendingFocusEntryId) {
+    const focusId = state.pendingFocusEntryId;
+    state.pendingFocusEntryId = null;
+    const targetCard = poolList.querySelector(`.ekdp-ac-pool-card[data-entry-id="${focusId}"]`);
+    if (targetCard) {
+      queueMicrotask(() => {
+        if (!isDisposed() && targetCard.isConnected) targetCard.focus();
+      });
+    }
+  }
+}
+
+// plugins/agent-config-src/src/ui/pool-card.js
+function renderPoolCard({
+  doc,
+  kit,
+  state,
+  contentDisposers,
+  render,
+  isDisposed,
+  canSavePool,
+  savePool,
+  refreshPoolDirty,
+  restorePoolDraft,
+  openProviders
+}) {
+  const poolIssue = validatePoolEntries(state.entries);
+  const effectiveDefault = resolveEffectiveDefaultModel(state.entries, state.defaultModel);
+  const poolBody = doc.createElement("div");
+  const poolHead = createNode(doc, "div", "ekdp-ac-card-head ekdp-p-row ekdp-p-wrap ekdp-p-between");
+  const poolTitleGroup = createNode(doc, "div", "ekdp-ac-card-title-group ekdp-p-wrap");
+  const poolTitle = createNode(doc, "h4", "ekdp-ac-card-title", "子代理模型池");
+  const poolTimingBadge = kit.createBadge({ label: TIMING.derive.label, tone: TIMING.derive.tone });
+  poolTimingBadge.title = TIMING.derive.note;
+  contentDisposers.push(() => poolTimingBadge.dispose?.());
+  poolTitleGroup.append(poolTitle, poolTimingBadge);
+  const poolDirtyBadge = kit.createBadge({ label: "未保存", tone: "warning" });
+  poolDirtyBadge.style.display = state.poolDirty ? "" : "none";
+  contentDisposers.push(() => poolDirtyBadge.dispose?.());
+  poolTitleGroup.append(poolDirtyBadge);
+  poolHead.append(poolTitleGroup);
+  poolBody.append(poolHead);
+  const poolPurpose = createNode(doc, "p", "ekdp-ac-purpose", "子代理按优先级顺位从模型池中选择模型；可设置默认模型、编辑用途说明，支持拖拽或上下箭头排序。清空后保存将改为跟随调用方模型。");
+  poolBody.append(poolPurpose);
+  const active = state.remote?.effortActive === true;
+  const hint = (text) => poolBody.append(createNode(doc, "p", "ekdp-ac-purpose", text));
+  if (state.remote?.legacyCore) hint("请先更新修改版核心，再迁移旧专用模型。");
+  else if (active) hint("固定档位会设为原模型的默认强度。主对话手动选择优先，未指定强度的会话会使用模型默认值。移出模型池会保留该设置。");
+  if (state.remote?.commonEffort) hint(`上方统一强度为 ${state.remote.commonEffort}，会覆盖各行。保存固定档位时会自动切回「模型默认」。`);
+  const recovering = recoveryKeys(state);
+  if (recovering.length) hint(`将从旧记录恢复原模型：${recovering.join("、")}。保存前会请你确认备份。`);
+  else if (state.remote?.needsMigration) hint("检测到旧专用模型，已按原模型合并。请核对用途和强度，保存时将先备份配置。");
+  if (state.remote?.effortNotice) hint(state.remote.effortNotice);
+  else if (!active) hint("当前核心未启用逐模型思考强度，固定值暂不生效。");
+  const poolToolbar = createNode(doc, "div", "ekdp-ac-toolbar ekdp-p-row ekdp-p-wrap ekdp-p-between");
+  const poolLabel = createNode(doc, "span", "ekdp-ac-toolbar-label", state.entries.length > 0 ? `池内模型（按优先级从高到低，共 ${state.entries.length} 项）` : "池内模型（按优先级从高到低）");
+  const poolToolbarActions = createNode(doc, "div", "ekdp-ac-toolbar-actions ekdp-p-wrap");
+  const addModelBtn = kit.createButton({
+    label: "添加模型",
+    variant: "secondary",
+    size: "sm",
+    disabled: Boolean(state.saving),
+    onClick: () => {
+      const id = nextRowId("pool");
+      state.entries = [...state.entries, { id, key: "", desc: "" }];
+      refreshPoolDirty();
+      render();
+    }
+  });
+  const clearPoolBtn = kit.createButton({
+    label: "清空",
+    variant: "ghost",
+    size: "sm",
+    disabled: Boolean(state.saving) || state.entries.length === 0,
+    onClick: () => {
+      state.entries = [];
+      state.defaultModel = "";
+      refreshPoolDirty();
+      render();
+    }
+  });
+  contentDisposers.push(() => addModelBtn.dispose?.(), () => clearPoolBtn.dispose?.());
+  poolToolbarActions.append(addModelBtn, clearPoolBtn);
+  poolToolbar.append(poolLabel, poolToolbarActions);
+  poolBody.append(poolToolbar);
+  const poolIssueEl = createNode(doc, "p", "ekdp-ac-issue");
+  poolIssueEl.hidden = !poolIssue;
+  poolIssueEl.textContent = poolIssue || "";
+  const poolSaveBtn = kit.createButton({
+    label: state.saving === "pool" ? "保存中…" : "保存模型池",
+    variant: "primary",
+    size: "sm",
+    loading: state.saving === "pool",
+    disabled: Boolean(state.saving) || !canSavePool() || Boolean(poolIssue),
+    onClick: () => void savePool()
+  });
+  contentDisposers.push(() => poolSaveBtn.dispose?.());
+  const syncPoolLiveState = () => {
+    const nextIssue = validatePoolEntries(state.entries);
+    poolIssueEl.hidden = !nextIssue;
+    poolIssueEl.textContent = nextIssue || "";
+    poolDirtyBadge.style.display = state.poolDirty ? "" : "none";
+    setButtonDisabled(poolSaveBtn, Boolean(state.saving) || !canSavePool() || Boolean(nextIssue));
+    updateFooter();
+  };
+  if (state.entries.length === 0) {
+    const emptyWrap = createNode(doc, "div", "ekdp-ac-empty-box");
+    if (state.modelOptions.length === 0) {
+      const providerAction = typeof openProviders === "function" ? { label: "打开模型供应商设置", variant: "secondary", size: "sm", onClick: openProviders } : void 0;
+      const emptyEl = kit.createEmptyState({
+        title: "尚未读取到可选模型",
+        description: state.modelOptionsError ? `读取模型列表失败：${state.modelOptionsError}` : "请先在官方「模型供应商」中配置可用模型，再添加到子代理模型池。",
+        action: providerAction
+      });
+      contentDisposers.push(() => emptyEl.dispose?.());
+      emptyWrap.append(emptyEl);
+    } else {
+      const desc = state.remote?.entries.length > 0 && state.poolDirty ? "已清空当前列表，点击下方「保存模型池」后生效，子代理将改为跟随调用方的模型。" : "例如为日常实现和代码审查各选一个模型。未配置时，子代理跟随调用方的模型。";
+      const emptyEl = kit.createEmptyState({
+        title: "模型池为空",
+        description: desc
+      });
+      contentDisposers.push(() => emptyEl.dispose?.());
+      emptyWrap.append(emptyEl);
+    }
+    poolBody.append(emptyWrap);
+  } else {
+    renderPoolRows({
+      doc,
+      kit,
+      state,
+      contentDisposers,
+      render,
+      isDisposed,
+      refreshPoolDirty,
+      syncPoolLiveState,
+      effectiveDefault,
+      active,
+      poolBody
+    });
+  }
+  poolBody.append(poolIssueEl);
+  if (state.entries.length > 0) {
+    const poolHint = createNode(doc, "p", "ekdp-ac-hint");
+    poolHint.append("支持拖动行手柄、点击上下箭头或按 Alt+↑ / ↓ 调整顺位。单个模型的能力与上下文上限请在 ");
+    if (typeof openProviders === "function") {
+      const link = doc.createElement("button");
+      link.type = "button";
+      link.className = "ekdp-ac-inline-link";
+      link.textContent = "模型供应商";
+      link.addEventListener("click", openProviders);
+      contentDisposers.push(() => link.removeEventListener("click", openProviders));
+      poolHint.append(link);
+    } else {
+      poolHint.append("模型供应商");
+    }
+    poolHint.append(" 中配置。");
+    poolBody.append(poolHint);
+  }
+  const poolFootLeft = createNode(doc, "div", "ekdp-ac-foot-left ekdp-p-wrap");
+  const status = createNode(doc, "span", "ekdp-ac-status");
+  status.setAttribute("role", "status");
+  poolFootLeft.append(status);
+  const poolFootRight = createNode(doc, "div", "ekdp-ac-foot-right ekdp-p-wrap");
+  const resetPoolBtn = kit.createButton({
+    label: "放弃修改",
+    variant: "ghost",
+    size: "sm",
+    onClick: () => {
+      restorePoolDraft();
+      state.banner = null;
+      state.poolNotice = null;
+      render();
+    }
+  });
+  contentDisposers.push(() => resetPoolBtn.dispose?.());
+  poolFootRight.append(resetPoolBtn);
+  function updateFooter() {
+    const notice = state.poolNotice;
+    status.className = `ekdp-ac-status is-${notice?.tone ?? "neutral"}`;
+    status.textContent = notice?.text ?? (state.poolDirty ? "未保存" : "");
+    setButtonDisabled(resetPoolBtn, Boolean(state.saving) || !state.poolDirty);
+  }
+  updateFooter();
+  poolFootRight.append(poolSaveBtn);
+  const poolFoot = createNode(doc, "div", "ekdp-ac-foot-bar ekdp-p-row ekdp-p-wrap ekdp-p-between");
+  poolFoot.append(poolFootLeft, poolFootRight);
+  const poolCard = kit.createCard({ body: poolBody, footer: poolFoot });
+  poolCard.classList.add("ekdp-ac-card");
+  contentDisposers.push(() => poolCard.dispose?.());
+  return poolCard;
+}
+
+// plugins/agent-config-src/src/ui/pool-limits.js
+var STEPS_MIN = 1;
+var STEPS_MAX = 5e3;
+function renderPoolLimits({
+  doc,
+  kit,
+  state,
+  contentDisposers,
+  render,
+  updateDraft,
+  saveLimit
+}) {
+  function renderLimit(field) {
+    const { key, title, description, ariaLabel, timing, min, max, unit } = field;
+    const savedKey = `${key}Saved`;
+    const textKey = `${key}Text`;
+    const dirtyKey = `${key}Dirty`;
+    const noticeKey = `${key}Notice`;
+    const body = doc.createElement("div");
+    const head = createNode(doc, "div", "ekdp-ac-card-head ekdp-p-row ekdp-p-wrap ekdp-p-between");
+    const group = createNode(doc, "div", "ekdp-ac-card-title-group ekdp-p-wrap");
+    const heading = createNode(doc, "h4", "ekdp-ac-card-title", title);
+    const badge = kit.createBadge({ label: timing.label, tone: timing.tone });
+    badge.title = timing.note;
+    group.append(heading, badge);
+    head.append(group);
+    const purpose = createNode(doc, "p", "ekdp-ac-purpose", description);
+    const issueEl = createNode(doc, "p", "ekdp-ac-issue");
+    const currentIssue = () => key === "timeout" ? parseTimeout(state[textKey]).error : validateNumberInput(state[savedKey], state[textKey], min, max, unit);
+    const canSave = () => !state.saving && state[dirtyKey] && !currentIssue();
+    const save = kit.createButton({
+      label: state.saving === key ? "保存中…" : "保存",
+      variant: "primary",
+      size: "sm",
+      loading: state.saving === key,
+      disabled: !canSave(),
+      onClick: () => void saveLimit(field)
+    });
+    const input = kit.createInput({
+      type: key === "timeout" ? "text" : "number",
+      min,
+      max,
+      step: 1,
+      value: state[textKey],
+      placeholder: key === "timeout" ? "例如 1.5s" : `${min}–${max}`,
+      disabled: Boolean(state.saving),
+      ariaLabel,
+      onInput(next) {
+        state[textKey] = next;
+        const timeout = parseTimeout(next);
+        updateDraft(key, key === "timeout" ? Boolean(timeout.error) || timeout.value !== parseTimeout(state[savedKey]).value : next.trim() !== state[savedKey]);
+        updateStatus();
+        updateIssue();
+        setButtonDisabled(discard, !state[dirtyKey] || Boolean(state.saving));
+      }
+    });
+    function updateIssue() {
+      const issue = currentIssue();
+      issueEl.hidden = !issue;
+      issueEl.textContent = issue || "";
+      input.classList.toggle("ekdp-ac-invalid-input", Boolean(issue));
+      if (issue) input.setAttribute("aria-invalid", "true");
+      else input.removeAttribute("aria-invalid");
+      setButtonDisabled(save, !canSave());
+    }
+    const discardDraft = () => {
+      state[textKey] = state[savedKey] = state.remote?.[textKey] ?? "";
+      updateDraft(key, false);
+      render();
+    };
+    const onKeyDown = (event) => {
+      if (event.key === "Enter" && canSave()) {
+        event.preventDefault();
+        void saveLimit(field);
+      } else if (event.key === "Escape") {
+        discardDraft();
+      }
+    };
+    input.classList.add("ekdp-ac-number-input");
+    input.addEventListener("keydown", onKeyDown);
+    updateIssue();
+    const wrap = createNode(doc, "span", "ekdp-ac-number-input-wrap");
+    const unitLabel = createNode(doc, "span", "ekdp-ac-unit", unit);
+    wrap.append(input, unitLabel);
+    const row = createNode(doc, "div", "ekdp-ac-number-row ekdp-p-row ekdp-p-wrap");
+    row.append(wrap, save);
+    body.append(head, purpose, row, issueEl);
+    const status = createNode(doc, "span", "ekdp-ac-status");
+    status.setAttribute("role", "status");
+    function updateStatus() {
+      const notice = state[noticeKey];
+      status.textContent = notice?.text ?? (state[dirtyKey] ? "未保存" : "");
+      status.className = `ekdp-ac-status is-${notice?.tone ?? "neutral"}`;
+    }
+    updateStatus();
+    const discard = kit.createButton({
+      label: "放弃修改",
+      variant: "ghost",
+      size: "sm",
+      disabled: !state[dirtyKey] || Boolean(state.saving),
+      onClick: discardDraft
+    });
+    row.append(discard);
+    body.append(status);
+    contentDisposers.push(() => discard.dispose?.());
+    const card = kit.createCard({ body });
+    card.classList.add("ekdp-ac-card");
+    contentDisposers.push(() => input.removeEventListener("keydown", onKeyDown));
+    for (const control of [badge, input, save, card]) contentDisposers.push(() => control.dispose?.());
+    return card;
+  }
+  const numberGrid = createNode(doc, "div", "ekdp-ac-number-grid");
+  numberGrid.append(
+    renderLimit({
+      key: "timeout",
+      requestKey: "timeoutMs",
+      title: "子代理超时",
+      ariaLabel: "子代理超时",
+      timing: TIMING.derive,
+      unit: "秒",
+      effect: "下次派生生效",
+      description: `单个子代理最长运行时间。范围 ${timeoutRange}，留空清除限制。`
+    }),
+    renderLimit({
+      key: "steps",
+      requestKey: "maxStepsPerTurn",
+      title: "单轮最大步数",
+      ariaLabel: "单轮最大步数",
+      timing: TIMING.turn,
+      min: STEPS_MIN,
+      max: STEPS_MAX,
+      unit: "步",
+      effect: "下一轮生效",
+      description: "单个回合中智能体最多执行的步骤数，用于防止长任务无限发散（范围 1–5000 步）。"
+    })
+  );
+  return numberGrid;
+}
+
 // plugins/agent-config-src/src/state/sync.js
 var listeners = /* @__PURE__ */ new Set();
 var localEvents = /* @__PURE__ */ new WeakSet();
@@ -478,6 +1069,7 @@ function notifyChange(scope, sourceId) {
     const event = new window.CustomEvent(pluginChange, { detail: { scope, sourceId } });
     localEvents.add(event);
     window.dispatchEvent(event);
+    if (scope === "pool") window.dispatchEvent(new window.CustomEvent("ekd:config-saved", { detail: { source: "kimicode-plus.agent-config", sourceId } }));
   }
   if (typeof window.BroadcastChannel !== "function") return;
   const channel = new window.BroadcastChannel(channelName);
@@ -494,6 +1086,15 @@ function subscribeToChanges(scope, sourceId, callback) {
   const refreshPlugin = (event) => {
     if (!localEvents.has(event)) notify(event.detail?.scope, event.detail?.sourceId);
   };
+  let lastChange;
+  const refreshModels = (event) => {
+    const { source, changeId } = event.detail ?? {};
+    if (source === "kimicode-plus.agent-config" || changeId != null && changeId === lastChange) return;
+    lastChange = changeId;
+    callback();
+  };
+  const modelEvents = scope === "pool" ? ["ekdp-mc:models-updated", "ekd:config-saved"] : [];
+  for (const event of modelEvents) host?.addEventListener(event, refreshModels);
   host?.addEventListener(hostChange, refresh);
   host?.addEventListener(pluginChange, refreshPlugin);
   const channel = typeof host?.BroadcastChannel === "function" ? new host.BroadcastChannel(channelName) : null;
@@ -505,6 +1106,7 @@ function subscribeToChanges(scope, sourceId, callback) {
   }
   return () => {
     listeners.delete(notify);
+    for (const event of modelEvents) host?.removeEventListener(event, refreshModels);
     host?.removeEventListener(hostChange, refresh);
     host?.removeEventListener(pluginChange, refreshPlugin);
     channel?.close();
@@ -561,8 +1163,14 @@ function conflictBanner({ refresh, latest, draft, retry, canRetry }) {
 }
 
 // plugins/agent-config-src/src/ui/pool-section.js
-var STEPS_MIN = 1;
-var STEPS_MAX = 5e3;
+var draftKeys = ["pool", "timeout", "steps"];
+function comparisonValue(source, key) {
+  if (key !== "pool") return source[`${key}Text`];
+  return {
+    entries: source.entries.map(({ key: key2, desc, effort }) => ({ key: key2, desc, effort })),
+    defaultModel: source.defaultModel
+  };
+}
 function mountSubagentSection(ctx, hostEl, options = {}) {
   const doc = hostEl.ownerDocument || document;
   const kit = ctx.ui.kit;
@@ -582,7 +1190,6 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
     baseRevision: {},
     refreshing: false,
     entries: [],
-    serverEntryCount: 0,
     defaultModel: "",
     poolDirty: false,
     timeoutSaved: "",
@@ -604,16 +1211,10 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
     dropTarget: null,
     pendingFocusEntryId: null
   };
-  let contentDisposers = [];
+  const contentDisposers = [];
   const reads = createRefresh();
   const busyChanged = () => options.onBusyChange?.(Boolean(state.saving || state.refreshing));
-  const beginSave = (key) => {
-    reads.invalidate();
-    state.refreshing = false;
-    state.saving = key;
-    busyChanged();
-  };
-  const hasDraft = () => state.poolDirty || state.timeoutDirty || state.stepsDirty;
+  const hasDraft = () => draftKeys.some((key) => state[`${key}Dirty`]);
   function updateDraft(key, dirty) {
     if (dirty && !state[`${key}Dirty`]) state.baseRevision[key] = state.remote?.revision;
     if (!dirty) delete state.baseRevision[key];
@@ -630,7 +1231,8 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
   };
   async function fetchModels(signal) {
     try {
-      return { items: normalizeModelOptions(await readModels(ctx, { signal })), error: null };
+      const payload = await readModels(ctx, { signal });
+      return { items: Array.isArray(payload) ? payload : payload?.items ?? [], error: null };
     } catch (err) {
       return { error: errorMessage(err) };
     }
@@ -652,32 +1254,49 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
     delete state.baseRevision.pool;
     state.poolDirty = false;
   }
-  function applyPoolSnapshot(raw, { preservePoolDraft = false, preserveTimeoutDraft = false, preserveStepsDraft = false } = {}) {
+  function applyPoolSnapshot(raw, { discard = false, savedKey, sentRevision }) {
     const snap = normalizePoolResponse(raw);
     state.remote = snap;
     state.loaded = true;
     state.loadError = null;
-    state.serverEntryCount = snap.entries.length;
-    if (!preservePoolDraft) {
-      restorePoolDraft();
-    }
-    if (!preserveTimeoutDraft) {
-      state.timeoutSaved = snap.timeoutText;
-      state.timeoutText = snap.timeoutText;
-      delete state.baseRevision.timeout;
-      state.timeoutDirty = false;
-    }
-    if (!preserveStepsDraft) {
-      state.stepsSaved = snap.stepsText;
-      state.stepsText = snap.stepsText;
-      delete state.baseRevision.steps;
-      state.stepsDirty = false;
+    for (const key of draftKeys) {
+      if (!discard && key !== savedKey && state[`${key}Dirty`]) {
+        if (savedKey && snap.revision && state.baseRevision[key] === sentRevision) {
+          state.baseRevision[key] = snap.revision;
+        }
+        continue;
+      }
+      if (key === "pool") {
+        restorePoolDraft();
+      } else {
+        const text = snap[`${key}Text`];
+        state[`${key}Saved`] = text;
+        state[`${key}Text`] = text;
+        delete state.baseRevision[key];
+        state[`${key}Dirty`] = false;
+      }
     }
     return snap;
   }
   async function refreshAll({ silent = false, discard = false } = {}) {
-    if (disposed || state.saving) return;
+    if (disposed) return;
+    if (state.saving) {
+      state.refreshPending = true;
+      return;
+    }
     const { signal, isCurrent } = reads.start();
+    const modelState = () => JSON.stringify([
+      state.selectOptions,
+      state.remote?.effortOptions,
+      state.remote?.modelEfforts,
+      state.remote?.modelDefaults,
+      state.remote?.commonEffort,
+      state.remote?.effortNotice,
+      state.remote?.needsMigration,
+      state.remote?.recoverableModelIds,
+      state.modelOptionsError
+    ]);
+    const previous = modelState();
     state.refreshing = true;
     busyChanged();
     if (!silent && state.loaded && !hasDraft()) render();
@@ -687,14 +1306,21 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
         fetchModels(signal)
       ]);
       if (disposed || !isCurrent()) return;
-      const preserve = !discard;
-      applyPoolSnapshot(raw, {
-        preservePoolDraft: preserve && state.poolDirty,
-        preserveTimeoutDraft: preserve && state.timeoutDirty,
-        preserveStepsDraft: preserve && state.stepsDirty
-      });
-      const aliases = new Set(Object.values(state.remote?.effortAliases ?? {}));
-      const options2 = (models.items ?? state.modelOptions).filter((item) => !aliases.has(item.key));
+      applyPoolSnapshot(raw, { discard });
+      const hidden = new Set(state.remote.legacyModelIds);
+      const options2 = models.error ? state.modelOptions.filter((item) => !hidden.has(item.key)) : normalizeModelOptions(
+        models.items.filter(Boolean).map((item) => {
+          const id = item.id || item.model;
+          if (Object.hasOwn(state.remote.recoverableModelIds, id)) {
+            const key = state.remote.recoverableModelIds[id];
+            const label = item.displayName || item.display_name || item.name;
+            const generated = !label || label === id || label === `子代理 · ${key} · ${state.remote.modelDefaults[key]}`;
+            return { model: key, capabilities: item.capabilities, displayName: generated ? key : label };
+          }
+          if (hidden.has(id)) return null;
+          return item.id && item.model ? { ...item, model: item.id, provider: "" } : item;
+        })
+      ).filter((item) => !hidden.has(item.key));
       state.modelOptions = options2;
       state.modelKeys = new Set(options2.map((model) => model.key));
       state.selectOptions = [{ value: "", label: "选择模型" }, ...options2.map((model) => ({ value: model.key, label: model.label }))];
@@ -708,11 +1334,21 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
         state.loading = false;
         state.refreshing = false;
         busyChanged();
-        if (!silent || !hasDraft()) render();
+        if (!silent || !hasDraft() || state.loadError || previous !== modelState()) {
+          const focused = doc.activeElement;
+          const label = focused && root.contains?.(focused) && focused.getAttribute?.("aria-label");
+          const range = label && focused.selectionStart != null ? [focused.selectionStart, focused.selectionEnd] : null;
+          render();
+          if (label) {
+            const target = [...root.querySelectorAll("[aria-label]")].find((node) => node.getAttribute("aria-label") === label);
+            target?.focus?.({ preventScroll: true });
+            if (range) target?.setSelectionRange?.(...range);
+          }
+        }
       }
     }
   }
-  function handleSaveError(sectionKey, err, retry = savePool) {
+  function handleSaveError(sectionKey, err, retry) {
     if (isConflictError(err)) {
       state.banner = conflictBanner({
         refresh: () => refreshAll({ discard: true }),
@@ -721,7 +1357,7 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
             const raw = await ctx.core.request("agents.pool.get");
             if (disposed) return null;
             const snapshot = normalizePoolResponse(raw);
-            return { revision: snapshot.revision, value: sectionKey === "pool" ? { entries: snapshot.entries.map(({ key, desc, effort }) => ({ key, desc, effort })), defaultModel: snapshot.defaultModel } : snapshot[`${sectionKey}Text`] };
+            return { revision: snapshot.revision, value: comparisonValue(snapshot, sectionKey) };
           } catch (cause) {
             if (!disposed) {
               state.banner = { tone: "error", title: "对比失败", message: errorMessage(cause) };
@@ -730,105 +1366,97 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
             return null;
           }
         },
-        draft: () => sectionKey === "pool" ? { entries: state.entries.map(({ key, desc, effort }) => ({ key, desc, effort })), defaultModel: state.defaultModel } : state[`${sectionKey}Text`],
+        draft: () => comparisonValue(state, sectionKey),
         retry
       });
     } else {
       state.banner = {
         tone: "error",
         title: "保存失败",
-        message: errorMessage(err)
+        message: sectionKey === "pool" && err?.code === "PLUGIN_CAPABILITY_DENIED" ? `${errorMessage(err)}。请前往「设置 → 插件 → KimiCode+ → 子代理与权限」，点击「补齐权限」恢复内置版，再返回保存。` : errorMessage(err)
       };
     }
-    if (sectionKey === "pool") state.poolNotice = null;
-    if (sectionKey === "timeout") state.timeoutNotice = null;
-    if (sectionKey === "steps") state.stepsNotice = null;
+    state[`${sectionKey}Notice`] = null;
+  }
+  function needsMigration() {
+    return state.remote?.needsMigration || recoveryKeys(state).length > 0;
   }
   function canSavePool() {
     const remote = state.remote;
-    return state.poolDirty || Boolean(remote?.effortActive && remote.effortNotice && remote.entries.some((row) => row.effort));
+    if (remote?.legacyCore) return false;
+    return state.poolDirty || needsMigration() || Boolean(remote?.effortActive && remote.commonEffort && state.entries.some((row) => row.effort));
   }
-  async function savePool(forceRevision) {
-    if (disposed || state.saving || !canSavePool()) return;
-    const issue = validatePoolEntries(state.entries);
-    if (issue) return;
-    beginSave("pool");
-    state.banner = null;
-    state.poolNotice = null;
-    render();
-    try {
-      const cleaned = state.entries.map((entry) => ({
-        key: entry.key.trim(),
-        desc: entry.desc.trim()
-      }));
-      const isClearing = cleaned.length === 0;
-      const defaultModel = isClearing ? "" : resolveEffectiveDefaultModel(cleaned, state.defaultModel);
-      const sentRevision = forceRevision ?? state.baseRevision.pool ?? state.remote?.revision;
-      const payload = isClearing ? { revision: sentRevision, clearPool: true, entries: [] } : { revision: sentRevision, clearPool: false, entries: cleaned, defaultModel };
-      if (!isClearing && (state.remote?.effortActive || state.remote?.entries.some((entry) => entry.effort))) {
-        payload.fixedEfforts = Object.fromEntries(state.entries.filter((row) => row.effort).map((row) => [row.key.trim(), row.effort]));
-      }
-      const res = await ctx.core.request("agents.pool.set", payload);
-      if (disposed) return;
-      const snap = applyPoolSnapshot(res, {
-        preservePoolDraft: false,
-        preserveTimeoutDraft: state.timeoutDirty,
-        preserveStepsDraft: state.stepsDirty
-      });
-      if (snap.revision) {
-        if (state.timeoutDirty && state.baseRevision.timeout === sentRevision) state.baseRevision.timeout = snap.revision;
-        if (state.stepsDirty && state.baseRevision.steps === sentRevision) state.baseRevision.steps = snap.revision;
-      }
-      notifyChange("pool", panelId);
-      if (!snap.readbackMatched) {
-        state.banner = {
-          tone: "warning",
-          title: "读回校验不一致",
-          message: READBACK_MISMATCH_MESSAGE,
-          actionLabel: "重新读取",
-          onAction: () => void refreshAll()
-        };
-      } else {
-        state.poolNotice = {
-          tone: "success",
-          text: isClearing ? "模型池已清空并读回核对，下次派生后子代理将跟随调用方模型。" : `已按当前顺位保存 ${cleaned.length} 个模型（默认：${defaultModel}），下次派生生效。`
-        };
-      }
-    } catch (err) {
-      if (disposed) return;
-      handleSaveError("pool", err);
-    } finally {
-      if (!disposed) {
-        state.saving = null;
-        busyChanged();
-        render();
-      }
+  function poolChange(revision) {
+    const entries = state.entries.map(({ key, desc }) => ({ key: key.trim(), desc: desc.trim() }));
+    const defaultModel = resolveEffectiveDefaultModel(entries, state.defaultModel);
+    const payload = { revision, clearPool: !entries.length, entries };
+    if (entries.length) payload.defaultModel = defaultModel;
+    const remote = state.remote;
+    const fixed = state.entries.filter((row) => row.effort);
+    const changed = state.entries.some((row) => (row.effort || "") !== (remote.modelEfforts[row.key] || ""));
+    const migrate = needsMigration();
+    if (migrate || changed || remote.effortActive && remote.commonEffort && fixed.length) {
+      payload.effortMode = "model";
+      payload.fixedEfforts = Object.fromEntries(fixed.map((row) => [row.key.trim(), row.effort]));
+      if (migrate) payload.migrateLegacy = true;
     }
+    return {
+      payload,
+      successText: entries.length ? `已按当前顺位保存 ${entries.length} 个模型（默认：${defaultModel}），下次派生生效。` : "模型池已清空并读回核对，下次派生后子代理将跟随调用方模型。"
+    };
   }
-  async function saveLimit(field, forceRevision) {
+  function savePool(forceRevision, confirmed = false) {
+    if (disposed || state.saving || !canSavePool() || validatePoolEntries(state.entries)) return;
+    if (needsMigration() && !confirmed) {
+      const revision = forceRevision ?? state.baseRevision.pool ?? state.remote.revision;
+      const keys = recoveryKeys(state);
+      const recovery = keys.length ? `将旧记录恢复为 ${keys.join("、")}，保留模型能力和自定义名称。其他配置仍引用旧编号时会停止迁移。` : "";
+      state.banner = {
+        tone: "warning",
+        title: "迁移到原模型？",
+        message: `先在配置文件旁备份，再把模型池切回原模型。${recovery}只清理未改动且配置中无人引用的旧副本，其余保留。请先完成依赖旧 ID 的任务。`,
+        actions: [
+          { label: "备份并迁移", run: () => savePool(revision, true) },
+          { label: "取消迁移", run: () => {
+            state.banner = null;
+            render();
+          } }
+        ]
+      };
+      render();
+      root.querySelector?.(".ekdp-ac-banner")?.scrollIntoView?.({ block: "nearest" });
+      return;
+    }
+    return saveDraft("pool", forceRevision, poolChange, savePool);
+  }
+  function saveLimit(field, forceRevision) {
     const { key, requestKey, min, max, unit, effect } = field;
     if (disposed || state.saving) return;
     const parsed = key === "timeout" ? parseTimeout(state.timeoutText) : null;
     const value = parsed ? parsed.value : parseIntInRange(state[`${key}Text`], min, max);
     if (!state[`${key}Dirty`] || parsed?.error || !parsed && value === null) return;
-    beginSave(key);
+    function limitChange(revision) {
+      const payload = key === "timeout" && value === null ? { revision, clearTimeout: true } : { revision, [requestKey]: value };
+      const label = key === "timeout" ? formatTimeout(value) : `${value} ${unit}`;
+      return { payload, successText: `已保存为 ${label}并读回核对，${effect}。` };
+    }
+    return saveDraft(key, forceRevision, limitChange, (revision) => saveLimit(field, revision));
+  }
+  async function saveDraft(key, forceRevision, makeChange, retry) {
+    reads.invalidate();
+    state.refreshing = false;
+    state.saving = key;
+    busyChanged();
     state.banner = null;
     state[`${key}Notice`] = null;
     render();
     try {
       const sentRevision = forceRevision ?? state.baseRevision[key] ?? state.remote?.revision;
-      const response = await ctx.core.request("agents.pool.set", { revision: sentRevision, ...key === "timeout" && value === null ? { clearTimeout: true } : { [requestKey]: value } });
+      const { payload, successText } = makeChange(sentRevision);
+      const response = await ctx.core.request("agents.pool.set", payload);
       if (disposed) return;
-      const snapshot = applyPoolSnapshot(response, {
-        preservePoolDraft: state.poolDirty,
-        preserveTimeoutDraft: key !== "timeout" && state.timeoutDirty,
-        preserveStepsDraft: key !== "steps" && state.stepsDirty
-      });
-      if (snapshot.revision) {
-        if (state.poolDirty && state.baseRevision.pool === sentRevision) state.baseRevision.pool = snapshot.revision;
-        if (key !== "timeout" && state.timeoutDirty && state.baseRevision.timeout === sentRevision) state.baseRevision.timeout = snapshot.revision;
-        if (key !== "steps" && state.stepsDirty && state.baseRevision.steps === sentRevision) state.baseRevision.steps = snapshot.revision;
-      }
+      if (response?.migrationBackup && recoveryKeys(state).length) state.refreshPending = true;
+      const snapshot = applyPoolSnapshot(response, { savedKey: key, sentRevision });
       notifyChange("pool", panelId);
       if (!snapshot.readbackMatched) {
         state.banner = {
@@ -839,131 +1467,22 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
           onAction: () => void refreshAll()
         };
       } else {
-        state[`${key}Notice`] = { tone: "success", text: `已保存为 ${key === "timeout" ? formatTimeout(value) : `${value} ${unit}`}并读回核对，${effect}。` };
+        const migration = response?.migrationBackup ? ` 已备份至 ${response.migrationBackup}，保留 ${response.legacyRetained ?? 0} 个旧副本。` : "";
+        state[`${key}Notice`] = { tone: "success", text: successText + migration };
       }
     } catch (err) {
-      if (!disposed) handleSaveError(key, err, (revision) => saveLimit(field, revision));
+      if (!disposed) handleSaveError(key, err, retry);
     } finally {
       if (!disposed) {
         state.saving = null;
         busyChanged();
         render();
+        if (state.refreshPending) {
+          state.refreshPending = false;
+          void refreshAll({ silent: true });
+        }
       }
     }
-  }
-  function renderLimit(field) {
-    const { key, title, description, ariaLabel, timing, min, max, unit } = field;
-    const savedKey = `${key}Saved`;
-    const textKey = `${key}Text`;
-    const dirtyKey = `${key}Dirty`;
-    const noticeKey = `${key}Notice`;
-    const body = doc.createElement("div");
-    const head = createNode(doc, "div", "ekdp-ac-card-head ekdp-p-row ekdp-p-wrap ekdp-p-between");
-    const group = createNode(doc, "div", "ekdp-ac-card-title-group ekdp-p-wrap");
-    const heading = createNode(doc, "h4", "ekdp-ac-card-title", title);
-    const badge = kit.createBadge({ label: timing.label, tone: timing.tone });
-    badge.title = timing.note;
-    group.append(heading, badge);
-    head.append(group);
-    const purpose = createNode(doc, "p", "ekdp-ac-purpose", description);
-    const issueEl = createNode(doc, "p", "ekdp-ac-issue");
-    const currentIssue = () => key === "timeout" ? parseTimeout(state[textKey]).error : validateNumberInput(state[savedKey], state[textKey], min, max, unit);
-    const canSave = () => !state.saving && state[dirtyKey] && !currentIssue();
-    const save = kit.createButton({
-      label: state.saving === key ? "保存中…" : "保存",
-      variant: "primary",
-      size: "sm",
-      loading: state.saving === key,
-      disabled: !canSave(),
-      onClick: () => void saveLimit(field)
-    });
-    const input = kit.createInput({
-      type: key === "timeout" ? "text" : "number",
-      min,
-      max,
-      step: 1,
-      value: state[textKey],
-      placeholder: key === "timeout" ? "例如 1.5s" : `${min}–${max}`,
-      disabled: Boolean(state.saving),
-      ariaLabel,
-      onInput(next) {
-        state[textKey] = next;
-        const timeout = parseTimeout(next);
-        updateDraft(key, key === "timeout" ? Boolean(timeout.error) || timeout.value !== parseTimeout(state[savedKey]).value : next.trim() !== state[savedKey]);
-        updateStatus();
-        updateIssue();
-        setButtonDisabled(discard, !state[dirtyKey] || Boolean(state.saving));
-      }
-    });
-    function updateIssue() {
-      const issue = currentIssue();
-      issueEl.hidden = !issue;
-      issueEl.textContent = issue || "";
-      input.classList.toggle("ekdp-ac-invalid-input", Boolean(issue));
-      if (issue) input.setAttribute("aria-invalid", "true");
-      else input.removeAttribute("aria-invalid");
-      setButtonDisabled(save, !canSave());
-    }
-    const onKeyDown = (event) => {
-      if (event.key === "Enter" && canSave()) {
-        event.preventDefault();
-        void saveLimit(field);
-      } else if (event.key === "Escape") {
-        state[textKey] = state[savedKey] = state.remote?.[textKey] ?? "";
-        updateDraft(key, false);
-        render();
-      }
-    };
-    input.classList.add("ekdp-ac-number-input");
-    input.addEventListener("keydown", onKeyDown);
-    updateIssue();
-    const wrap = createNode(doc, "span", "ekdp-ac-number-input-wrap");
-    const unitLabel = createNode(doc, "span", "ekdp-ac-unit", unit);
-    wrap.append(input, unitLabel);
-    const row = createNode(doc, "div", "ekdp-ac-number-row ekdp-p-row ekdp-p-wrap");
-    row.append(wrap, save);
-    body.append(head, purpose, row, issueEl);
-    const status = createNode(doc, "span", "ekdp-ac-status");
-    status.setAttribute("role", "status");
-    function updateStatus() {
-      const notice = state[noticeKey];
-      status.textContent = notice?.text ?? (state[dirtyKey] ? "未保存" : "");
-      status.className = `ekdp-ac-status is-${notice?.tone ?? "neutral"}`;
-    }
-    updateStatus();
-    const discard = kit.createButton({
-      label: "放弃修改",
-      variant: "ghost",
-      size: "sm",
-      disabled: !state[dirtyKey] || Boolean(state.saving),
-      onClick: () => {
-        state[textKey] = state[savedKey] = state.remote?.[textKey] ?? "";
-        updateDraft(key, false);
-        render();
-      }
-    });
-    row.append(discard);
-    body.append(status);
-    contentDisposers.push(() => discard.dispose?.());
-    const card = kit.createCard({ body });
-    card.classList.add("ekdp-ac-card");
-    contentDisposers.push(() => input.removeEventListener("keydown", onKeyDown));
-    for (const control of [badge, input, save, card]) contentDisposers.push(() => control.dispose?.());
-    return card;
-  }
-  function movePoolEntry(id, delta) {
-    const index = state.entries.findIndex((item) => item.id === id);
-    const target = index + delta;
-    if (index === -1 || target < 0 || target >= state.entries.length) return;
-    const next = state.entries.slice();
-    const [moved] = next.splice(index, 1);
-    if (!moved) return;
-    next.splice(target, 0, moved);
-    state.entries = next;
-    refreshPoolDirty();
-    state.poolNotice = null;
-    state.pendingFocusEntryId = id;
-    render();
   }
   function render() {
     if (disposed) return;
@@ -976,447 +1495,41 @@ function mountSubagentSection(ctx, hostEl, options = {}) {
       root.append(loader);
       return;
     }
-    if (state.loadError && !state.loaded) {
-      root.append(
-        buildBanner(doc, kit, contentDisposers, {
-          tone: "error",
-          title: "无法读取子代理配置",
-          message: state.loadError,
-          actionLabel: "重试读取",
-          onAction: () => void refreshAll()
-        })
-      );
-      return;
-    }
     if (state.loadError) {
-      root.append(
-        buildBanner(doc, kit, contentDisposers, {
-          tone: "error",
-          title: "刷新失败",
-          message: state.loadError,
-          actionLabel: "重试",
-          onAction: () => void refreshAll()
-        })
-      );
+      root.append(buildBanner(doc, kit, contentDisposers, {
+        tone: "error",
+        title: state.loaded ? "刷新失败" : "无法读取子代理配置",
+        message: state.loadError,
+        actionLabel: state.loaded ? "重试" : "重试读取",
+        onAction: () => void refreshAll()
+      }));
+      if (!state.loaded) return;
     }
     if (state.banner) {
       root.append(buildBanner(doc, kit, contentDisposers, state.banner));
     }
-    const poolIssue = validatePoolEntries(state.entries);
-    const effectiveDefault = resolveEffectiveDefaultModel(state.entries, state.defaultModel);
-    const poolBody = doc.createElement("div");
-    const poolHead = createNode(doc, "div", "ekdp-ac-card-head ekdp-p-row ekdp-p-wrap ekdp-p-between");
-    const poolTitleGroup = createNode(doc, "div", "ekdp-ac-card-title-group ekdp-p-wrap");
-    const poolTitle = createNode(doc, "h4", "ekdp-ac-card-title", "子代理模型池");
-    const poolTimingBadge = kit.createBadge({ label: TIMING.derive.label, tone: TIMING.derive.tone });
-    poolTimingBadge.title = TIMING.derive.note;
-    contentDisposers.push(() => poolTimingBadge.dispose?.());
-    poolTitleGroup.append(poolTitle, poolTimingBadge);
-    const poolDirtyBadge = kit.createBadge({ label: "未保存", tone: "warning" });
-    poolDirtyBadge.style.display = state.poolDirty ? "" : "none";
-    contentDisposers.push(() => poolDirtyBadge.dispose?.());
-    poolTitleGroup.append(poolDirtyBadge);
-    poolHead.append(poolTitleGroup);
-    poolBody.append(poolHead);
-    const poolPurpose = createNode(doc, "p", "ekdp-ac-purpose", "子代理按优先级顺位从模型池中选择模型；可设置默认模型、编辑用途说明，支持拖拽或上下箭头排序。清空后保存将改为跟随调用方模型。");
-    poolBody.append(poolPurpose);
-    const active = state.remote?.effortActive === true;
-    poolBody.append(createNode(doc, "p", "ekdp-ac-purpose", state.remote?.effortNotice || (active ? "固定强度会创建子代理专用模型，保留原供应商和模型。上方官方强度请保持为「模型默认」。取消全部固定后恢复原统一强度。" : "当前核心未启用逐模型思考强度，固定值暂不生效。")));
-    const poolToolbar = createNode(doc, "div", "ekdp-ac-toolbar ekdp-p-row ekdp-p-wrap ekdp-p-between");
-    const poolLabel = createNode(doc, "span", "ekdp-ac-toolbar-label", state.entries.length > 0 ? `池内模型（按优先级从高到低，共 ${state.entries.length} 项）` : "池内模型（按优先级从高到低）");
-    const poolToolbarActions = createNode(doc, "div", "ekdp-ac-toolbar-actions ekdp-p-wrap");
-    const addModelBtn = kit.createButton({
-      label: "添加模型",
-      variant: "secondary",
-      size: "sm",
-      disabled: Boolean(state.saving),
-      onClick: () => {
-        const id = nextRowId("pool");
-        state.entries = [...state.entries, { id, key: "", desc: "" }];
-        refreshPoolDirty();
-        state.poolNotice = null;
-        render();
-      }
-    });
-    const clearPoolBtn = kit.createButton({
-      label: "清空",
-      variant: "ghost",
-      size: "sm",
-      disabled: Boolean(state.saving) || state.entries.length === 0,
-      onClick: () => {
-        state.entries = [];
-        state.defaultModel = "";
-        refreshPoolDirty();
-        state.poolNotice = null;
-        render();
-      }
-    });
-    contentDisposers.push(() => addModelBtn.dispose?.(), () => clearPoolBtn.dispose?.());
-    poolToolbarActions.append(addModelBtn, clearPoolBtn);
-    poolToolbar.append(poolLabel, poolToolbarActions);
-    poolBody.append(poolToolbar);
-    const poolIssueEl = createNode(doc, "p", "ekdp-ac-issue");
-    poolIssueEl.hidden = !poolIssue;
-    poolIssueEl.textContent = poolIssue || "";
-    const poolSaveBtn = kit.createButton({
-      label: state.saving === "pool" ? "保存中…" : "保存模型池",
-      variant: "primary",
-      size: "sm",
-      loading: state.saving === "pool",
-      disabled: Boolean(state.saving) || !canSavePool() || Boolean(poolIssue),
-      onClick: () => void savePool()
-    });
-    contentDisposers.push(() => poolSaveBtn.dispose?.());
-    const syncPoolLiveState = () => {
-      const nextIssue = validatePoolEntries(state.entries);
-      poolIssueEl.hidden = !nextIssue;
-      poolIssueEl.textContent = nextIssue || "";
-      poolDirtyBadge.style.display = state.poolDirty ? "" : "none";
-      setButtonDisabled(poolSaveBtn, Boolean(state.saving) || !canSavePool() || Boolean(nextIssue));
-      updateFooter();
-    };
-    if (state.entries.length === 0) {
-      const emptyWrap = createNode(doc, "div", "ekdp-ac-empty-box");
-      if (state.modelOptions.length === 0) {
-        const providerAction = typeof ctx.ui?.openSettings === "function" ? { label: "打开模型供应商设置", variant: "secondary", size: "sm", onClick: openProviders } : void 0;
-        const emptyEl = kit.createEmptyState({
-          title: "尚未读取到可选模型",
-          description: state.modelOptionsError ? `读取模型列表失败：${state.modelOptionsError}` : "请先在官方「模型供应商」中配置可用模型，再添加到子代理模型池。",
-          action: providerAction
-        });
-        contentDisposers.push(() => emptyEl.dispose?.());
-        emptyWrap.append(emptyEl);
-      } else {
-        const desc = state.serverEntryCount > 0 && state.poolDirty ? "已清空当前列表，点击下方「保存模型池」后生效，子代理将改为跟随调用方的模型。" : "例如为日常实现和代码审查各选一个模型。未配置时，子代理跟随调用方的模型。";
-        const emptyEl = kit.createEmptyState({
-          title: "模型池为空",
-          description: desc
-        });
-        contentDisposers.push(() => emptyEl.dispose?.());
-        emptyWrap.append(emptyEl);
-      }
-      poolBody.append(emptyWrap);
-    } else {
-      const poolList = createNode(doc, "div", "ekdp-ac-pool-list ekdp-p-col");
-      poolList.setAttribute("role", "list");
-      poolList.setAttribute("aria-label", "子代理模型优先级列表");
-      const clearDropClasses = () => {
-        for (const node of poolList.querySelectorAll(".ekdp-ac-pool-card")) {
-          node.classList.remove("is-dragging", "is-drop-before", "is-drop-after");
-        }
-      };
-      state.entries.forEach((entry, index) => {
-        const trimmedKey = entry.key.trim();
-        const isDefault = Boolean(trimmedKey) && trimmedKey === effectiveDefault;
-        const card = doc.createElement("div");
-        card.className = `ekdp-ac-pool-card${isDefault ? " is-default" : ""}`;
-        card.setAttribute("role", "listitem");
-        card.setAttribute("tabindex", "0");
-        card.dataset.entryId = entry.id;
-        const onDragStart = (event) => {
-          if (state.saving) {
-            event.preventDefault();
-            return;
-          }
-          state.draggingId = entry.id;
-          card.classList.add("is-dragging");
-          if (event.dataTransfer) {
-            event.dataTransfer.effectAllowed = "move";
-            event.dataTransfer.setData("text/plain", entry.id);
-          }
-        };
-        const onDragOver = (event) => {
-          if (!state.draggingId || state.draggingId === entry.id) return;
-          event.preventDefault();
-          if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-          const rect = card.getBoundingClientRect();
-          const position = event.clientY < rect.top + rect.height / 2 ? "before" : "after";
-          state.dropTarget = { id: entry.id, position };
-          card.classList.toggle("is-drop-before", position === "before");
-          card.classList.toggle("is-drop-after", position === "after");
-        };
-        const onDragLeave = (event) => {
-          if (!card.contains(event.relatedTarget)) {
-            card.classList.remove("is-drop-before", "is-drop-after");
-            if (state.dropTarget?.id === entry.id) state.dropTarget = null;
-          }
-        };
-        const onDrop = (event) => {
-          if (!state.draggingId) return;
-          event.preventDefault();
-          const sourceId = state.draggingId;
-          const position = state.dropTarget?.id === entry.id ? state.dropTarget.position : "before";
-          state.draggingId = null;
-          state.dropTarget = null;
-          clearDropClasses();
-          if (sourceId && sourceId !== entry.id) {
-            state.entries = reorderList(state.entries, sourceId, entry.id, position);
-            refreshPoolDirty();
-            state.poolNotice = null;
-            render();
-          }
-        };
-        const onDragEnd = () => {
-          state.draggingId = null;
-          state.dropTarget = null;
-          clearDropClasses();
-        };
-        const onKeyDown = (event) => {
-          if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
-            event.preventDefault();
-            movePoolEntry(entry.id, event.key === "ArrowUp" ? -1 : 1);
-          }
-        };
-        card.addEventListener("dragover", onDragOver);
-        card.addEventListener("dragleave", onDragLeave);
-        card.addEventListener("drop", onDrop);
-        card.addEventListener("keydown", onKeyDown);
-        contentDisposers.push(() => {
-          card.removeEventListener("dragover", onDragOver);
-          card.removeEventListener("dragleave", onDragLeave);
-          card.removeEventListener("drop", onDrop);
-          card.removeEventListener("keydown", onKeyDown);
-        });
-        const handle = createNode(doc, "div", "ekdp-ac-pool-handle");
-        const grip = createNode(doc, "span", "ekdp-ac-grip");
-        grip.draggable = !state.saving;
-        grip.addEventListener("dragstart", onDragStart);
-        grip.addEventListener("dragend", onDragEnd);
-        grip.title = "拖动调整优先级顺位（也支持 Alt+↑ / ↓）";
-        grip.setAttribute("aria-hidden", "true");
-        grip.append(createSvgIcon(doc, "grip"));
-        const rank = createNode(doc, "span", "ekdp-ac-rank");
-        rank.title = `优先级第 ${index + 1} 位`;
-        rank.textContent = String(index + 1);
-        handle.append(grip, rank);
-        const fields = createNode(doc, "div", "ekdp-ac-pool-fields");
-        const modelWrap = createNode(doc, "div", "ekdp-ac-pool-model");
-        const selectOptions = trimmedKey && !state.modelKeys.has(trimmedKey) ? [state.selectOptions[0], { value: trimmedKey, label: `${trimmedKey}（模型缺失）` }, ...state.selectOptions.slice(1)] : state.selectOptions;
-        const modelSelect = kit.createSelect({
-          value: entry.key,
-          options: selectOptions,
-          disabled: Boolean(state.saving),
-          ariaLabel: `第 ${index + 1} 位子代理模型`,
-          onChange: (nextKey) => {
-            const wasDefault = entry.key.trim() && entry.key.trim() === effectiveDefault;
-            if (entry.key !== nextKey) entry.effort = "";
-            entry.key = nextKey;
-            if (wasDefault) {
-              state.defaultModel = nextKey.trim();
-            }
-            refreshPoolDirty();
-            state.poolNotice = null;
-            render();
-          }
-        });
-        contentDisposers.push(() => modelSelect.dispose?.());
-        modelWrap.append(modelSelect);
-        const descWrap = createNode(doc, "div", "ekdp-ac-pool-desc");
-        const descInput = kit.createInput({
-          value: entry.desc,
-          placeholder: "用途说明（例如 日常实现 / 深度审查）",
-          disabled: Boolean(state.saving),
-          ariaLabel: `${entry.key || "模型"} 的用途说明`,
-          onInput: (nextVal) => {
-            entry.desc = nextVal;
-            refreshPoolDirty();
-            state.poolNotice = null;
-            syncPoolLiveState();
-          }
-        });
-        contentDisposers.push(() => descInput.dispose?.());
-        descWrap.append(descInput);
-        const effortWrap = createNode(doc, "div", "ekdp-ac-pool-effort");
-        const declared = state.remote?.effortOptions?.[trimmedKey];
-        const levels = active && Array.isArray(declared) ? declared : [];
-        const options2 = [{ value: "", label: "跟随官方" }, ...levels.map((level) => ({
-          value: level,
-          label: `固定 ${level[0].toUpperCase()}${level.slice(1)}`
-        }))];
-        if (entry.effort && !levels.includes(entry.effort)) {
-          options2.push({ value: entry.effort, label: `${entry.effort}（${active ? "已不支持" : "未生效"}）` });
-        }
-        const effortSelect = kit.createSelect({
-          value: entry.effort || "",
-          options: options2,
-          ariaLabel: `${trimmedKey || "模型"} 的思考强度`,
-          disabled: Boolean(state.saving) || !levels.length && !entry.effort,
-          onChange: (level) => {
-            if (level && !levels.includes(level)) return;
-            entry.effort = level;
-            refreshPoolDirty();
-            syncPoolLiveState();
-          }
-        });
-        contentDisposers.push(() => effortSelect.dispose?.());
-        effortWrap.append(createNode(doc, "span", "ekdp-ac-toolbar-label", "思考强度"), effortSelect);
-        if (active && trimmedKey && !levels.length) {
-          effortWrap.append(createNode(doc, "span", "ekdp-ac-purpose", "模型未声明可选等级"));
-        }
-        const alias = state.remote?.effortAliases?.[trimmedKey];
-        if (typeof alias === "string") {
-          const id = createNode(doc, "span", "ekdp-ac-purpose", `当前派发 ID　${alias}`);
-          id.style.overflowWrap = "anywhere";
-          id.style.userSelect = "text";
-          effortWrap.append(id);
-        }
-        fields.append(modelWrap, descWrap, effortWrap);
-        const actions = createNode(doc, "div", "ekdp-ac-pool-actions");
-        if (isDefault) {
-          const defBadge = kit.createBadge({ label: "默认", tone: "info" });
-          defBadge.title = "当前默认子代理模型";
-          contentDisposers.push(() => defBadge.dispose?.());
-          actions.append(defBadge);
-        } else {
-          const setDefBtn = kit.createButton({
-            label: "设为默认",
-            variant: "ghost",
-            size: "sm",
-            disabled: Boolean(state.saving) || !trimmedKey,
-            ariaLabel: `将 ${trimmedKey || "当前模型"} 设为默认`,
-            onClick: () => {
-              state.defaultModel = trimmedKey;
-              refreshPoolDirty();
-              state.poolNotice = null;
-              render();
-            }
-          });
-          setDefBtn.classList.add("ekdp-ac-default-btn");
-          contentDisposers.push(() => setDefBtn.dispose?.());
-          actions.append(setDefBtn);
-        }
-        const upBtn = doc.createElement("button");
-        upBtn.type = "button";
-        upBtn.className = "ekdp-ac-icon-btn";
-        upBtn.disabled = Boolean(state.saving) || index === 0;
-        upBtn.setAttribute("aria-label", "上移优先级");
-        upBtn.title = "上移优先级 (Alt+↑)";
-        upBtn.append(createSvgIcon(doc, "up"));
-        const onUp = () => movePoolEntry(entry.id, -1);
-        upBtn.addEventListener("click", onUp);
-        const downBtn = doc.createElement("button");
-        downBtn.type = "button";
-        downBtn.className = "ekdp-ac-icon-btn";
-        downBtn.disabled = Boolean(state.saving) || index === state.entries.length - 1;
-        downBtn.setAttribute("aria-label", "下移优先级");
-        downBtn.title = "下移优先级 (Alt+↓)";
-        downBtn.append(createSvgIcon(doc, "down"));
-        const onDown = () => movePoolEntry(entry.id, 1);
-        downBtn.addEventListener("click", onDown);
-        const delBtn = doc.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "ekdp-ac-icon-btn is-danger";
-        delBtn.disabled = Boolean(state.saving);
-        delBtn.setAttribute("aria-label", "移除这个模型");
-        delBtn.title = "移除这个模型";
-        delBtn.append(createSvgIcon(doc, "trash"));
-        const onDel = () => {
-          state.entries = state.entries.filter((item) => item.id !== entry.id);
-          if (state.defaultModel === entry.key.trim()) {
-            state.defaultModel = resolveEffectiveDefaultModel(state.entries, "");
-          }
-          refreshPoolDirty();
-          state.poolNotice = null;
-          render();
-        };
-        delBtn.addEventListener("click", onDel);
-        contentDisposers.push(() => {
-          upBtn.removeEventListener("click", onUp);
-          downBtn.removeEventListener("click", onDown);
-          delBtn.removeEventListener("click", onDel);
-        });
-        actions.append(upBtn, downBtn, delBtn);
-        card.append(handle, fields, actions);
-        poolList.append(card);
-      });
-      poolBody.append(poolList);
-      if (state.pendingFocusEntryId) {
-        const focusId = state.pendingFocusEntryId;
-        state.pendingFocusEntryId = null;
-        const targetCard = poolList.querySelector(`.ekdp-ac-pool-card[data-entry-id="${focusId}"]`);
-        if (targetCard) {
-          queueMicrotask(() => {
-            if (!disposed && targetCard.isConnected) targetCard.focus();
-          });
-        }
-      }
-    }
-    poolBody.append(poolIssueEl);
-    if (state.entries.length > 0) {
-      const poolHint = createNode(doc, "p", "ekdp-ac-hint");
-      poolHint.append("支持拖动行手柄、点击上下箭头或按 Alt+↑ / ↓ 调整顺位。单个模型的能力与上下文上限请在 ");
-      if (typeof ctx.ui?.openSettings === "function") {
-        const link = doc.createElement("button");
-        link.type = "button";
-        link.className = "ekdp-ac-inline-link";
-        link.textContent = "模型供应商";
-        link.addEventListener("click", openProviders);
-        contentDisposers.push(() => link.removeEventListener("click", openProviders));
-        poolHint.append(link);
-      } else {
-        poolHint.append("模型供应商");
-      }
-      poolHint.append(" 中配置。");
-      poolBody.append(poolHint);
-    }
-    const poolFootLeft = createNode(doc, "div", "ekdp-ac-foot-left ekdp-p-wrap");
-    const status = createNode(doc, "span", "ekdp-ac-status");
-    status.setAttribute("role", "status");
-    poolFootLeft.append(status);
-    const poolFootRight = createNode(doc, "div", "ekdp-ac-foot-right ekdp-p-wrap");
-    const resetPoolBtn = kit.createButton({
-      label: "放弃修改",
-      variant: "ghost",
-      size: "sm",
-      onClick: () => {
-        restorePoolDraft();
-        state.banner = null;
-        state.poolNotice = null;
-        render();
-      }
-    });
-    contentDisposers.push(() => resetPoolBtn.dispose?.());
-    poolFootRight.append(resetPoolBtn);
-    function updateFooter() {
-      const notice = state.poolNotice;
-      status.className = `ekdp-ac-status is-${notice?.tone ?? "neutral"}`;
-      status.textContent = notice?.text ?? (state.poolDirty ? "未保存" : "");
-      setButtonDisabled(resetPoolBtn, Boolean(state.saving) || !state.poolDirty);
-    }
-    updateFooter();
-    poolFootRight.append(poolSaveBtn);
-    const poolFoot = createNode(doc, "div", "ekdp-ac-foot-bar ekdp-p-row ekdp-p-wrap ekdp-p-between");
-    poolFoot.append(poolFootLeft, poolFootRight);
-    const poolCard = kit.createCard({ body: poolBody, footer: poolFoot });
-    poolCard.classList.add("ekdp-ac-card");
-    contentDisposers.push(() => poolCard.dispose?.());
-    root.append(poolCard);
-    const numberGrid = createNode(doc, "div", "ekdp-ac-number-grid");
-    numberGrid.append(
-      renderLimit({
-        key: "timeout",
-        requestKey: "timeoutMs",
-        title: "子代理超时",
-        ariaLabel: "子代理超时",
-        timing: TIMING.derive,
-        unit: "秒",
-        effect: "下次派生生效",
-        description: `单个子代理最长运行时间。范围 ${timeoutRange}，留空清除限制。`
-      }),
-      renderLimit({
-        key: "steps",
-        requestKey: "maxStepsPerTurn",
-        title: "单轮最大步数",
-        ariaLabel: "单轮最大步数",
-        timing: TIMING.turn,
-        min: STEPS_MIN,
-        max: STEPS_MAX,
-        unit: "步",
-        effect: "下一轮生效",
-        description: "单个回合中智能体最多执行的步骤数，用于防止长任务无限发散（范围 1–5000 步）。"
-      })
-    );
-    root.append(numberGrid);
+    root.append(renderPoolCard({
+      doc,
+      kit,
+      state,
+      contentDisposers,
+      render,
+      isDisposed: () => disposed,
+      canSavePool,
+      savePool,
+      refreshPoolDirty,
+      restorePoolDraft,
+      openProviders: typeof ctx.ui?.openSettings === "function" ? openProviders : void 0
+    }));
+    root.append(renderPoolLimits({
+      doc,
+      kit,
+      state,
+      contentDisposers,
+      render,
+      updateDraft,
+      saveLimit
+    }));
   }
   mountDisposers.push(subscribeToChanges("pool", panelId, () => void refreshAll({ silent: true })));
   hostEl.append(root);

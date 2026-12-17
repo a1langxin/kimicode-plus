@@ -87,7 +87,9 @@ test("retired management, task-bridge and chat API methods stay absent", () => {
 });
 
 test("the subagent pool uses the official catalog through the active agent-config plugin", () => {
-  const pool = source("../plugins/agent-config-src/src/ui/pool-section.js");
+  const pool = ["pool-section", "pool-card", "pool-rows", "pool-limits"]
+    .map(name => source(`../plugins/agent-config-src/src/ui/${name}.js`))
+    .join("\n");
   assert.equal(pool.includes("模型别名"), false, "the free-text model fallback is back");
   assert.ok(pool.includes("normalizeModelOptions"));
   assert.ok(pool.includes("请先在官方「模型供应商」中配置可用模型"));

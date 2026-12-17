@@ -810,7 +810,7 @@ func (m *Manager) ApplyUpdate(ctx context.Context, id string, req UpdateRequest)
 		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_UPDATE_PENDING_ACTIVATION", "上一轮官方更新尚未完成启动确认，暂不能叠加新的更新")
 	}
 	if ok && snapshot.source != SourceBundled {
-		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_LOCAL_UPDATE_UNSUPPORTED", "本地安装的插件不支持官方在线更新，请重新从本地安装或恢复预装版本")
+		return Plugin{}, localUpdateRequired()
 	}
 
 	m.updater.mu.RLock()
@@ -1212,7 +1212,7 @@ func (m *Manager) commitOfficialUpdate(ctx context.Context, pkg stagedPackage, s
 	}
 	if live.source != SourceBundled {
 		m.mu.Unlock()
-		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_LOCAL_UPDATE_UNSUPPORTED", "本地安装的插件不支持官方在线更新")
+		return Plugin{}, localUpdateRequired()
 	}
 	if live.uninstallFailed {
 		m.mu.Unlock()
@@ -1819,7 +1819,7 @@ func (m *Manager) recoverUpdateTransactionOnLoad(ctx context.Context, rec *recor
 					manifest:         oldM,
 					source:           tx.OldSource,
 					officialManifest: tx.OldOfficial,
-				})
+				}, mainDigest, backupDigest)
 			}
 		}
 		newExpected := tx.NewDigest
@@ -2030,15 +2030,15 @@ func (m *Manager) recoverUpdateTransactionOnLoad(ctx context.Context, rec *recor
 		if mainOK {
 			_ = os.RemoveAll(backup)
 		} else if state != StateCorrupt {
+			backupDigest, dErr := DirDigest(backup)
 			expectedOld := rec.installDigest
 			if expectedOld == "" {
 				expectedOld = m.trustedPluginDigest(entry{
 					manifest:         manifest,
 					source:           rec.source,
 					officialManifest: rec.officialManifest,
-				})
+				}, backupDigest)
 			}
-			backupDigest, dErr := DirDigest(backup)
 			if expectedOld == "" || dErr != nil || backupDigest != expectedOld {
 				msg := "启动检测到旧插件备份摘要校验失败，已拒绝自动恢复"
 				_ = recordActivity(ctx, m.db, rec.id, ActivityError, msg, m.now())
@@ -2056,36 +2056,6 @@ func (m *Manager) recoverUpdateTransactionOnLoad(ctx context.Context, rec *recor
 	return nil, manifest, grants, state, ""
 }
 
-// trustedPluginDigest resolves a trusted content digest for item without ever
-// hashing the live on-disk directory (which may already be corrupted).
-func (m *Manager) trustedPluginDigest(item entry) string {
-	if item.installDigest != "" {
-		return item.installDigest
-	}
-	if item.source != SourceBundled {
-		return ""
-	}
-	if signed := m.signedOfficialDigest(item); signed != "" {
-		return signed
-	}
-	if m.bundled != nil {
-		if set, err := m.bundled(); err == nil {
-			if files, ok := set[item.manifest.ID]; ok {
-				if bm, mErr := bundledManifest(item.manifest.ID, files); mErr == nil {
-					if bm.Version == item.manifest.Version {
-						return ContentDigest(files)
-					}
-					return ""
-				}
-			}
-		}
-	}
-	if official := m.officialDigest(item.manifest, item.source); official != "" {
-		return official
-	}
-	return ""
-}
-
 // rollbackOfficialUpdate undoes a committed official update whose enable or
 // renderer activation failed: the `.previous` backup is first verified against
 // the trusted previous digest, then swapped back into place and persisted using
@@ -2100,7 +2070,9 @@ func (m *Manager) rollbackOfficialUpdate(ctx context.Context, id, target, backup
 	rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer rbCancel()
 
-	expectedOldDigest := m.trustedPluginDigest(prevEntry)
+	previousFiles := prevEntry
+	previousFiles.dir = backup
+	expectedOldDigest := m.trustedPluginDigest(previousFiles)
 	prevEntry.installDigest = expectedOldDigest
 
 	manifestRaw := prevManifestBytes

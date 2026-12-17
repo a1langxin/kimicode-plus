@@ -1249,27 +1249,8 @@ func (k *KAPClient) Models(ctx context.Context) ([]NativeModel, error) {
 	models, _ := config["models"].(map[string]any)
 	items := []NativeModel{}
 	for id, raw := range models {
-		value, ok := raw.(map[string]any)
-		entryProvider, _ := value["provider"].(string)
-		entryModel, _ := value["model"].(string)
-		provider, model := resolveProviderAndModelID(id, modelConfig{Provider: entryProvider, Model: entryModel})
-		item := NativeModel{ID: id, Provider: provider, Model: model, Name: id}
-		if !ok {
-			items = append(items, item)
-			continue
-		}
-		for _, key := range []string{"display_name", "displayName", "name"} {
-			if candidate, ok := value[key].(string); ok && candidate != "" {
-				item.Name = candidate
-				break
-			}
-		}
-		item.MaxContextSize = intField(value, "max_context_size", "maxContextSize")
-		item.MaxOutputSize = intField(value, "max_output_size", "maxOutputSize", "max_output_tokens", "maxOutputTokens")
-		item.Capabilities = stringList(value["capabilities"])
-		item.SupportEfforts = stringList(value["support_efforts"], value["supportEfforts"])
-		item.AdaptiveThinking = value["adaptive_thinking"] == true || value["adaptiveThinking"] == true
-		items = append(items, item)
+		value, _ := raw.(map[string]any)
+		items = append(items, catalogModel(id, value))
 	}
 	sort.Slice(items, func(i, j int) bool {
 		if items[i].Name != items[j].Name {

@@ -40,6 +40,42 @@ func TestOfficialCatalogMatchesCurrentPluginPackages(t *testing.T) {
 	}
 }
 
+func TestAgentConfigBundledAndInstalledDigests(t *testing.T) {
+	const id = "kimicode-plus.agent-config"
+	sets, err := plugins.OfficialDigestSets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundled, err := plugins.BundledPlugins()
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := manager.ParseManifest(bundled[id]["plugin.json"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := manager.ContentDigest(bundled[id])
+	allowed := sets[id][manifest.Version]
+	if len(allowed) == 0 || allowed[0] != current || current != plugins.CurrentOfficialDigests[id] {
+		t.Fatalf("bundled %s content must be first for %s, got %v", id, manifest.Version, allowed)
+	}
+	for digest, version := range map[string]string{
+		"177f464aa1eadf10d9c58d86a5e5e978e153579946d7d4082bf2af43aeb08266": "1.0.3",
+		"1dcdabb406b8e272c8a76a9ff4e64cec5156a34f454809a8a6a24eb4c435494a": "1.0.5",
+		"7de3592332b422aca18fdab7ef8d67aff99d7b8b024406c01d8c869eba2bfe79": "1.0.4",
+		"9f396f78d5b3027507d16521f2b249bc7a4237ebc71f46722bd5f964a2124a21": "1.0.4",
+	} {
+		if !slices.Contains(sets[id][version], digest) {
+			t.Errorf("missing installed %s %s digest", id, version)
+		}
+		for other, digests := range sets[id] {
+			if other != version && slices.Contains(digests, digest) {
+				t.Errorf("installed %s %s digest also listed for %s", id, version, other)
+			}
+		}
+	}
+}
+
 func TestOfficialDigestSetsPreservesWave1AHistory(t *testing.T) {
 	sets, err := plugins.OfficialDigestSets()
 	if err != nil {

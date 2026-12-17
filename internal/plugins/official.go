@@ -284,6 +284,67 @@ func (m *Manager) signedOfficialDigest(item entry) string {
 	return entryMeta.ContentDigest
 }
 
+// trustedPluginDigest prefers the install record and verified signature. Disk
+// contents can only select among compiled digests for the same bundled build.
+func (m *Manager) trustedPluginDigest(item entry, observed ...string) string {
+	if item.installDigest != "" {
+		return item.installDigest
+	}
+	if item.source != SourceBundled {
+		return ""
+	}
+	if signed := m.signedOfficialDigest(item); signed != "" {
+		return signed
+	}
+	if m.bundled != nil {
+		if set, err := m.bundled(); err == nil {
+			if files, ok := set[item.manifest.ID]; ok {
+				if bm, mErr := bundledManifest(item.manifest.ID, files); mErr == nil {
+					if bm.Version != item.manifest.Version {
+						return ""
+					}
+					current := ContentDigest(files)
+					if match := m.matchBundledBuild(bm, current, item.dir, observed...); match != "" {
+						return match
+					}
+					return current
+				}
+			}
+		}
+	}
+	if official := m.officialDigest(item.manifest, item.source); official != "" {
+		return official
+	}
+	return ""
+}
+
+// An older install can have the same manifest version as the embedded copy.
+// Match only the embedded digest or an explicitly pinned build of that version.
+// Startup recovery supplies the hashes it already computed for both directories.
+func (m *Manager) matchBundledBuild(manifest Manifest, current, dir string, observed ...string) string {
+	if len(observed) == 0 && dir != "" {
+		actual, err := DirDigest(dir)
+		if err != nil {
+			return ""
+		}
+		observed = []string{actual}
+	}
+	for _, actual := range observed {
+		if actual == current {
+			return current
+		}
+	}
+	allowed := m.officialVersionDigests(manifest.ID)[manifest.Version]
+	if len(allowed) > 1 && allowed[0] == current {
+		for _, pinned := range allowed[1:] {
+			if pinned != "" && contains(observed, pinned) {
+				return pinned
+			}
+		}
+	}
+	return ""
+}
+
 func digestMatches(dir, expected string, module *servedModule) bool {
 	if expected == "" || module != nil && !pluginpackage.IsRuntimeFile(module.name) {
 		return false

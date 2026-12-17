@@ -21,14 +21,16 @@ class PluginBuildTest(unittest.TestCase):
     def setUpClass(cls):
         (ROOT / "work").mkdir(parents=True, exist_ok=True)
         cls.work = Path(tempfile.mkdtemp(prefix="ekd-plugin-build-", dir=ROOT / "work"))
+        cls.addClassCleanup(shutil.rmtree, cls.work)
         cls.tmp = cls.work / "tmp"
         cls.tmp.mkdir()
         cls.env = {**os.environ, "TMPDIR": str(cls.tmp)}
         cls.names = sorted(path.name[:-4] for path in PLUGINS.glob("*-src"))
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.work, ignore_errors=True)
+        cls.sandbox = cls.work / "plugins"
+        shutil.copytree(PLUGINS, cls.sandbox)
+        for module in ("esbuild", "@esbuild"):
+            path = Path("web/node_modules") / module
+            shutil.copytree(ROOT / path, cls.work / path)
 
     def run_node(self, script, *args, cwd=ROOT, env=None):
         return subprocess.run(
@@ -61,16 +63,12 @@ class PluginBuildTest(unittest.TestCase):
             paths.extend(PLUGINS / name / output for output in set(manifest["entry"].values()))
         paths.append(PLUGINS / "monitor" / "NOTICE")
         self.assertEqual(len(paths), 23)
-        before = {path: path.read_bytes() for path in paths}
-        try:
-            for name in self.names:
-                with self.subTest(plugin=name):
-                    self.run_checked(PLUGINS / f"{name}-src" / "build" / "bundle.mjs")
-            for path, contents in before.items():
-                self.assertEqual(path.read_bytes(), contents, str(path.relative_to(ROOT)))
-        finally:
-            for path, contents in before.items():
-                path.write_bytes(contents)
+        for name in self.names:
+            with self.subTest(plugin=name):
+                self.run_checked(self.sandbox / f"{name}-src" / "build" / "bundle.mjs", cwd=self.work)
+        for path in paths:
+            rebuilt = self.sandbox / path.relative_to(PLUGINS)
+            self.assertEqual(rebuilt.read_bytes(), path.read_bytes(), str(path.relative_to(ROOT)))
 
     def test_declared_targets_cover_all_source_trees(self):
         result = subprocess.run(
@@ -151,8 +149,8 @@ class PluginBuildTest(unittest.TestCase):
 
     def test_check_rejects_a_stale_output_without_rewriting_it(self):
         name = "accounts"
-        script = PLUGINS / f"{name}-src" / "build" / "bundle.mjs"
-        output = PLUGINS / name / "renderer.js"
+        script = self.sandbox / f"{name}-src" / "build" / "bundle.mjs"
+        output = self.sandbox / name / "renderer.js"
         original = output.read_bytes()
         try:
             output.write_bytes(original + b"\n// stale\n")

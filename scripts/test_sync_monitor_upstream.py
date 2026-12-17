@@ -10,7 +10,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -66,20 +65,6 @@ def run_git(cwd: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
-def _shallow_cache(repo_url: str, sha: str) -> Path:
-    """一次浅克隆缓存到 work/，避免单测重复访问网络。"""
-    cache = REPO / "work" / "monitor-upstream-cache"
-    cache.mkdir(parents=True, exist_ok=True)
-    marker = cache / f"{sha[:12]}.git"
-    if not marker.exists():
-        run_git(cache, "init", "-q", marker.name[:-4])
-        repo_dir = cache / marker.name[:-4]
-        run_git(repo_dir, "remote", "add", "origin", repo_url)
-        run_git(repo_dir, "fetch", "--depth", "1", "--quiet", "origin", sha)
-        marker.write_text(repo_dir.name, encoding="utf-8")
-    return cache / marker.read_text(encoding="utf-8")
-
-
 def make_fake_upstream(root: Path, files: dict, commit_message: str = "base") -> str:
     """Create (or evolve) a git repo at root/upstream; return the HEAD sha."""
     src = root / "upstream"
@@ -87,7 +72,7 @@ def make_fake_upstream(root: Path, files: dict, commit_message: str = "base") ->
     for rel, content in files.items():
         path = src / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
+        path.write_bytes(content.encode())
     if not (src / ".git").exists():
         run_git(src, "init", "-q")
         run_git(src, "config", "user.email", "test@example.invalid")
@@ -118,7 +103,7 @@ def install_project_files(project: Path, files: dict, *, local_license_adapted: 
         blob = files[upstream_rel]
         out = src / vendor_key
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(blob, encoding="utf-8")
+        out.write_bytes(blob.encode())
         entries[vendor_key] = hashlib.sha256(blob.encode()).hexdigest()
     upstream_license = files["LICENSE"]
     if local_license_adapted:
@@ -140,7 +125,7 @@ def install_project_files(project: Path, files: dict, *, local_license_adapted: 
         "files": entries,
     }
     (src / "vendor.lock").write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
-    (src / "patches" / "0001-demo.patch").write_text(DEMO_PATCH, encoding="utf-8")
+    (src / "patches" / "0001-demo.patch").write_bytes(DEMO_PATCH.encode())
     manifest = {
         "id": "kimicode-plus.monitor",
         "name": "Monitor",
@@ -408,30 +393,14 @@ class SyncMonitorUpstreamTest(unittest.TestCase):
 
     def test_real_repo_vendor_lock_check_only_with_synthetic_upstream(self):
         real_lock = json.loads((REPO / "plugins" / "monitor-src" / "vendor.lock").read_text())
-        # 合成上游的 LICENSE 必须与 licenseSha256 逐字一致（纯上游文本）；本地
-        # 发布副本改写过版权头，不能当合成基线。真实纯上游 LICENSE 随真实上游
-        # 可从 git 取：直接 `git show` 拉一遍（离线环境下缓存于 work/ 时复用）。
-        pure_license_path = REPO / "work" / "monitor-upstream-license.txt"
-        if not pure_license_path.exists():
-            upstream_git = "https://github.com/bfjnbvf/kimi-code-monitor.git"
-            sha = real_lock["upstream"]["commit"]
-            shown = subprocess.run(
-                ["git", "show", f"{sha}:LICENSE"],
-                capture_output=True,
-                cwd=_shallow_cache(upstream_git, sha),
-                text=True,
-            )
-            if shown.returncode != 0:
-                self.skipTest(f"无法离线获取纯上游 LICENSE：{shown.stderr.strip()}")
-            pure_license_path.parent.mkdir(parents=True, exist_ok=True)
-            pure_license_path.write_text(shown.stdout, encoding="utf-8")
-        pure_license = pure_license_path.read_text(encoding="utf-8")
+        pure_license = (REPO / "scripts/testdata/monitor/LICENSE").read_text(encoding="utf-8").encode()
+        self.assertEqual(hashlib.sha256(pure_license).hexdigest(), real_lock["upstream"]["licenseSha256"])
         upstream = self.tmp / "real-shape-upstream"
         upstream.mkdir()
         run_git(upstream, "init", "-q")
         run_git(upstream, "config", "user.email", "test@example.invalid")
         run_git(upstream, "config", "user.name", "test")
-        (upstream / "LICENSE").write_text(pure_license, encoding="utf-8")
+        (upstream / "LICENSE").write_bytes(pure_license)
         for vendor_key in real_lock["files"]:
             rel = vendor_key.removeprefix("vendor/")
             if rel.startswith("rive/") or rel == "content.css":

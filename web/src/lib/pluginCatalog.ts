@@ -60,7 +60,7 @@ export const OFFICIAL_EXTENSION_LIST: readonly ExtensionMeta[] = [
     id: "kimicode-plus.agent-config",
     category: "core",
     displayName: "子代理与权限",
-    shortDescription: "设置子代理的模型顺序、运行步数上限，以及危险命令的拦截规则。",
+    shortDescription: "设置子代理的模型顺序、思考强度、运行步数上限和危险命令拦截规则。",
     entryHint: "设置 → 智能体与会话",
     icon: "shield",
     order: 30,
@@ -242,15 +242,8 @@ export const OFFICIAL_EXTENSION_META: Record<string, ExtensionMeta> = Object.fro
   OFFICIAL_EXTENSION_LIST.map(item => [item.id, item]),
 );
 
-export interface ResolvedExtensionMeta {
-  id: string;
+export interface ResolvedExtensionMeta extends Omit<ExtensionMeta, "category"> {
   category: PluginCategoryKey | "other";
-  displayName: string;
-  shortDescription: string;
-  entryHint: string;
-  icon: IconName;
-  order: number;
-  builtinFeature?: "multiSession";
 }
 
 export function resolveExtensionMeta(
@@ -304,17 +297,13 @@ export function compareExtensionOrder(
 
 export function collectOfficialCatalogItems(
   updateItems: Record<string, PluginUpdateItem>,
-  installedItems: readonly Pick<PluginRecord, "id" | "state">[],
+  installedItems: readonly Pick<PluginRecord, "id" | "state" | "restorable">[],
 ): PluginUpdateItem[] {
-  const installedActiveIds = new Set(
-    installedItems.filter(item => item.state !== "UNINSTALLED").map(item => item.id),
+  const managed = new Set(
+    installedItems.filter(item => item.state !== "UNINSTALLED" || item.restorable).map(item => item.id),
   );
   return Object.values(updateItems)
-    .filter(
-      item =>
-        item.installed === false
-        && !installedActiveIds.has(item.pluginId),
-    )
+    .filter(item => item.installed === false && !managed.has(item.pluginId))
     .sort((a, b) =>
       compareExtensionOrder(
         { id: a.pluginId, category: a.category, name: a.name },
@@ -365,26 +354,15 @@ export function describeOfficialCatalogItem(
 export type PluginStatusFilter = "all" | "installed" | "available";
 export type PluginCategoryFilter = "all" | PluginCategoryKey;
 
-export type CatalogCardItem =
-  | {
-      kind: "installed-plugin";
-      id: string;
-      meta: ResolvedExtensionMeta;
-      plugin: PluginRecord;
-      update?: PluginUpdateItem;
-    }
-  | {
-      kind: "available-plugin";
-      id: string;
-      meta: ResolvedExtensionMeta;
-      update: PluginUpdateItem;
-    }
-  | {
-      kind: "builtin-feature";
-      id: string;
-      meta: ResolvedExtensionMeta;
-      enabled: boolean;
-    };
+export type CatalogCardItem = {
+  id: string;
+  meta: ResolvedExtensionMeta;
+} & (
+  | { kind: "installed-plugin"; plugin: PluginRecord; update?: PluginUpdateItem }
+  | { kind: "restorable-plugin" }
+  | { kind: "available-plugin"; update: PluginUpdateItem }
+  | { kind: "builtin-feature"; enabled: boolean }
+);
 
 export interface CatalogGroup {
   key: PluginCategoryKey | "other";
@@ -433,39 +411,26 @@ export function buildCatalogGroups(input: {
   groups: CatalogGroup[];
   sections: CatalogSection[];
 } {
-  const activeInstalled = input.installedPlugins.filter(item => item.state !== "UNINSTALLED");
-  const availableOfficial = collectOfficialCatalogItems(input.updateItems, activeInstalled);
-
   const allCards: CatalogCardItem[] = [];
-  for (const plugin of activeInstalled) {
-    const update = input.updateItems[plugin.id];
-    const meta = resolveExtensionMeta(plugin.id, {
-      name: plugin.name,
-      description: plugin.description,
+  for (const plugin of input.installedPlugins) {
+    const { id } = plugin;
+    if (plugin.state === "UNINSTALLED") {
+      if (plugin.restorable) {
+        allCards.push({ kind: "restorable-plugin", id, meta: resolveExtensionMeta(id, plugin) });
+      }
+      continue;
+    }
+    const update = input.updateItems[id];
+    const meta = resolveExtensionMeta(id, {
+      ...plugin,
       category: plugin.category ?? update?.category,
       entryHint: plugin.entryHint ?? update?.entryHint,
     });
-    allCards.push({
-      kind: "installed-plugin",
-      id: plugin.id,
-      meta,
-      plugin,
-      update,
-    });
+    allCards.push({ kind: "installed-plugin", id, meta, plugin, update });
   }
-  for (const item of availableOfficial) {
-    const meta = resolveExtensionMeta(item.pluginId, {
-      name: item.name,
-      description: item.description,
-      category: item.category,
-      entryHint: item.entryHint,
-    });
-    allCards.push({
-      kind: "available-plugin",
-      id: item.pluginId,
-      meta,
-      update: item,
-    });
+  for (const update of collectOfficialCatalogItems(input.updateItems, input.installedPlugins)) {
+    const id = update.pluginId;
+    allCards.push({ kind: "available-plugin", id, meta: resolveExtensionMeta(id, update), update });
   }
   allCards.push({
     kind: "builtin-feature",
@@ -495,25 +460,16 @@ export function buildCatalogGroups(input: {
   );
 
   const groups = groupCatalogCards(filtered);
-  const installedItems = filtered.filter(isInstalledCard);
-  const availableItems = filtered.filter(card => !isInstalledCard(card));
   const sections: CatalogSection[] = [];
-  if (installedItems.length > 0) {
+  for (const key of ["installed", "available"] as const) {
+    const items = filtered.filter(card => isInstalledCard(card) === (key === "installed"));
+    if (items.length === 0) continue;
     sections.push({
-      key: "installed",
-      label: "已安装插件",
-      count: installedItems.length,
-      items: installedItems,
-      groups: groupCatalogCards(installedItems),
-    });
-  }
-  if (availableItems.length > 0) {
-    sections.push({
-      key: "available",
-      label: "未安装插件",
-      count: availableItems.length,
-      items: availableItems,
-      groups: groupCatalogCards(availableItems),
+      key,
+      label: key === "installed" ? "已安装插件" : "未安装插件",
+      count: items.length,
+      items,
+      groups: groupCatalogCards(items),
     });
   }
 

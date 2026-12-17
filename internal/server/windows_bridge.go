@@ -465,7 +465,7 @@ func allowedWindowsBridgeFetch(method, target string) bool {
 	case "GET health", "GET settings", "PUT settings", "GET gateways", "GET usage", "GET usage/summary", "GET quotas", "POST usage", "POST usage/demo", "POST usage/demo/clear",
 		"GET adapter", "PUT adapter", "GET sessions",
 		"GET host-ui/status", "POST host-ui/check", "POST host-ui/apply", "POST host-ui/reset",
-		"GET plugins", "GET plugins/updates", "POST plugins/updates/check", "GET plugins/dev-watch", "POST plugins/preview", "POST plugins/install", "GET kct/migration", "POST kct/migration/confirm", "GET plugins/monitor/migration", "POST plugins/monitor/migration/confirm",
+		"GET plugins", "GET plugins/updates", "POST plugins/updates/check", "POST plugins/updates/local", "POST plugins/updates/local-source", "POST plugins/updates/local-apply", "GET plugins/dev-watch", "POST plugins/preview", "POST plugins/install", "GET kct/migration", "POST kct/migration/confirm", "GET plugins/monitor/migration", "POST plugins/monitor/migration/confirm",
 		"GET chat/sources", "POST chat/sources", "GET chat/threads", "POST chat/threads":
 		return true
 	}

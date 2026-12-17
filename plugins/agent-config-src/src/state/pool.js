@@ -16,6 +16,11 @@ export function validateNumberInput(savedValue, text, min, max, unit) {
   return null;
 }
 
+export function recoveryKeys(state) {
+  const available = new Set(Object.values(state.remote?.recoverableModelIds ?? {}));
+  return state.entries.map(row => row.key.trim()).filter(key => available.has(key));
+}
+
 export function validatePoolEntries(entries) {
   const keys = entries.map((item) => item.key.trim()).filter(Boolean);
   if (keys.length !== entries.length) return "每一行都要选择模型，或移除空行。";

@@ -25,14 +25,14 @@ const provider = createServer(async (req, res) => {
     assert.equal(body.thinking?.type, 'enabled')
     console.error('kimi thinking', body.thinking)
   }
-  const row = { name: model, level, concurrent: active > 0, path: req.url.split('?')[0] }
+  const sameModelChild = model === 'parent' && body.messages?.some(m => m.role === 'user' && JSON.stringify(m.content).includes('same-model-child'))
+  const row = { name: sameModelChild ? 'child' : model, level, concurrent: active > 0, path: req.url.split('?')[0] }
   if (isTurn) fs.appendFileSync('requests.jsonl', JSON.stringify(row) + '\n')
   let calls
   if (model === 'parent' && isTurn && first) {
     first = false
-    const alias = fs.readFileSync('config.toml','utf8').match(/"(demo\/deepseek-v4\.1-flash@kp1-[^"]+)" = "Explore"/)[1]
-    calls = [alias, undefined].map((model, index) => ({ index, id: 'call' + index, type: 'function',
-      function: { name: 'Agent', arguments: JSON.stringify({ model, description: 'fixture', subagent_type: 'explore', prompt: 'read only' }) } }))
+    calls = [`demo/${flash}`, undefined, 'demo/parent'].map((model, index) => ({ index, id: 'call' + index, type: 'function',
+      function: { name: 'Agent', arguments: JSON.stringify({ model, description: 'fixture', subagent_type: 'explore', prompt: index === 2 ? 'same-model-child' : 'read only' }) } }))
   } else if (model === 'parent' && isTurn && fs.existsSync('resume-next')) {
     fs.unlinkSync('resume-next')
     const result = body.messages.find(m => m.role === 'tool' && m.tool_call_id === 'call0')
@@ -40,9 +40,8 @@ const provider = createServer(async (req, res) => {
     calls = [{ index: 0, id: 'resume', type: 'function', function: { name: 'Agent', arguments: JSON.stringify({ resume, prompt: 'continue', description: 'resume' }) } }]
   } else if (model === 'parent' && isTurn && fs.existsSync('new-next')) {
     fs.unlinkSync('new-next')
-    const alias = fs.readFileSync('config.toml','utf8').match(/"(demo\/deepseek-v4\.1-flash@kp1-[^"]+)" = "Explore"/)[1]
-    calls = [{ index: 0, id: 'fresh', type: 'function', function: { name: 'Agent', arguments: JSON.stringify({ model: alias, subagent_type: 'explore', prompt: 'read', description: 'fresh' }) } }]
-  } else if (model !== 'parent') {
+    calls = [{ index: 0, id: 'fresh', type: 'function', function: { name: 'Agent', arguments: JSON.stringify({ model: `demo/${flash}`, subagent_type: 'explore', prompt: 'read', description: 'fresh' }) } }]
+  } else if (model !== 'parent' || sameModelChild) {
     active++
     await delay(500)
     active--
@@ -83,6 +82,7 @@ default_effort = "medium"
 [secondary_model.models]
 "demo/${flash}" = "Explore"
 "demo/second" = "Default"
+"demo/parent" = "Shared"
 ${['parent', flash, 'second'].map((name, i) => `[providers.p${i}]
 type = "${['openai', 'kimi', 'openai_responses'][i]}"
 base_url = "http://127.0.0.1:${provider.address().port}/v1"

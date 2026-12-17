@@ -529,10 +529,10 @@ test("Stage 3 Medium #7: SettingsSurface exposes trusted credential vault unlock
 
   // 4) Plugins must NEVER be authorized for accounts.resetVault even with full accounts + credentials grants.
   assert.equal(actionAllowed("accounts.resetVault", []), false);
-  assert.equal(
-    actionAllowed("accounts.resetVault", ["accounts:read", "accounts:manage", "credentials:read", "credentials:write"]),
-    false,
-  );
-  assert.equal(source("src/plugin-runtime/bridge.ts").includes("accounts.resetVault"), false);
-  assert.equal(source("src/plugin-runtime/runtime.ts").includes("accounts.resetVault"), false);
+  const accountGrants = ["accounts:read", "accounts:manage", "credentials:read", "credentials:write"];
+  assert.equal(actionAllowed("accounts.resetVault", accountGrants), false);
+  const modules = ["bridge", "runtime", "browser-api", "data-api", "session-api", "sandbox-module"];
+  for (const name of modules) {
+    assert.equal(source(`src/plugin-runtime/${name}.ts`).includes("accounts.resetVault"), false, name);
+  }
 });

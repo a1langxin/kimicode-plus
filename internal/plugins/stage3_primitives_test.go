@@ -118,6 +118,23 @@ func stage3AllCaps() []string {
 	}
 }
 
+func TestStage3AgentPoolEffortRequiresBothGrants(t *testing.T) {
+	for _, caps := range [][]string{{CapConfigAgentWrite}, {CapModelsWrite}, {CapConfigAgentWrite, CapModelsWrite}} {
+		f := newStage3Fixture(t, stage3Manifest, caps)
+		for _, body := range []string{`{"fixedEfforts":{}}`, `{"fixedEfforts":{"a":"high"}}`, `{"migrateLegacy":true}`} {
+			_, err := f.run(t, "agents.pool.set", body)
+			if (err == nil) != (len(caps) == 2) {
+				t.Fatalf("grants %v, body %s: %v", caps, body, err)
+			}
+		}
+		if len(caps) == 1 && caps[0] == CapConfigAgentWrite {
+			if _, err := f.run(t, "agents.pool.set", `{"timeoutMinutes":2}`); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 func TestStage3AuthorizedActionsReachCore(t *testing.T) {
 	fixture := newStage3Fixture(t, stage3Manifest, stage3AllCaps())
 	authorized := []struct{ action, payload string }{

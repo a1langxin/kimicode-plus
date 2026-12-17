@@ -84,11 +84,11 @@ flowchart LR
 ```
 
 - `desktop`、`internal/plugins` 互不 import。`pluginCore` 将原生动作错误、事件页、订阅状态和 generation 对接插件接口。控制面负责注入依赖以及插件停用、卸载与原生任务的生命周期回调。[`internal/server/plugin_core.go:14`](../internal/server/plugin_core.go#L14) · [`internal/server/server.go:376`](../internal/server/server.go#L376)
-- 架构清理禁止改变用户配置写入路径。核心更新只处理自身更新事务、进程接管与回滚；官方 `config.toml` 的直接修改限 `agents.pool.set` 的原子事务分支，其余使用官方 KAP。配置刷新、版本冲突、回读和回滚须一起验证。[`internal/desktop/service.go:873`](../internal/desktop/service.go#L873) · [`internal/desktop/agent_pool.go:788`](../internal/desktop/agent_pool.go#L788)
+- 架构清理禁止改变用户配置写入路径。核心更新只处理自身更新事务、进程接管与回滚；官方 `config.toml` 的直接修改限 `agents.pool.set` 的原子事务分支，其余使用官方 KAP。配置刷新、版本冲突、回读和回滚须一起验证。[`config.save` 动作入口](../internal/desktop/service_actions.go) · [`agentsPoolSet` 保存与回滚](../internal/desktop/agent_pool.go)
 
 | 后续拆解顺序 | 当前事实和验收边界 |
 | --- | --- |
-| 1. 固定原生子域所有权 | [desktop 文件表](../internal/desktop/AGENTS.md) 覆盖 117 个受跟踪文件中除 59 个 `_test.go` 文件外的全部 58 个文件。先缩小 `NativeService` 内部边界，保留 `NativeService` 对外动作、Go 类型和进程生命周期 |
+| 1. 固定原生子域所有权 | [desktop 文件表](../internal/desktop/AGENTS.md) 按职责列出维护入口。拆分 `NativeService` 内部实现时，保留对外动作、Go 类型和进程生命周期，使用 `L1 service` 核对会话与订阅行为 |
 | 2. 提取纯逻辑与 I/O 边界 | 先分离协议值、版本和路径校验，再按垂直边界提取 KAP 传输和 Host UI 校验。保留连接 epoch、watch generation、事件游标、bootstrap 的公开入口、附着锁和平台 build tags |
 | 3. 提取带状态的子系统 | 官方配置与账号一并核对写入锁，自动化一并迁移状态、事务与重启恢复；迁移期间走一个兼容入口，禁止双写。规划和定时经接口继续接入控制面 |
 | 4. 清退独立工作台 | 旧 `vite.config.ts`、`index.html`、`App`/`AppShell`/`routes`、工作台页面及 `web/dist` 构建已删除，生产行为断言移至 Host UI 与真实插件源树。现役入口为 [`src/host/index.ts`](../web/src/host/index.ts) 的 `installNativeRenderer` 与 [`host-entry.tsx`](../web/src/host-entry.tsx) 的 `mountSurface`，`PageError` 位于 [`components/Surfaces.tsx`](../web/src/components/Surfaces.tsx)。生产 CSS、公共静态资源与三条前端构建保留，逐符号核对 |

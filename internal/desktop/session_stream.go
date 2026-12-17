@@ -64,20 +64,25 @@ type viewStream struct {
 	timer *time.Timer
 }
 
+// Streaming and item updates must agree on the field when it is implicit.
+func (f *NativeFrame) deltaField() string {
+	switch f.Type {
+	case "reasoning.delta", "thinking.delta":
+		if f.Field == "" {
+			return strings.TrimSuffix(f.Type, ".delta")
+		}
+		return f.Field
+	case "item.delta":
+		return f.Field
+	}
+	return ""
+}
+
 func textStream(f NativeFrame) streamKey {
 	if f.AgentID != "" && f.AgentID != "main" {
 		return streamKey{}
 	}
-	field := f.Field
-	switch f.Type {
-	case "reasoning.delta", "thinking.delta":
-		if field == "" {
-			field = strings.TrimSuffix(f.Type, ".delta")
-		}
-	case "item.delta":
-	default:
-		return streamKey{}
-	}
+	field := f.deltaField()
 	switch field {
 	case "text", "reasoning", "thinking", "output", "input_text":
 		return streamKey{f.TurnID, firstNonEmpty(f.ItemID, f.Item.ItemID), field, f.epoch}

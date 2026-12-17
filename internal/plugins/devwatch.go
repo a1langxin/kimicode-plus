@@ -229,14 +229,9 @@ func (m *Manager) reloadDevWatchedPlugin(ctx context.Context, watch *devWatch, d
 		return err
 	}
 	defer os.RemoveAll(staged.dir)
-	if err := staged.validate(); err != nil {
+	if err := staged.inspectLocal(); err != nil {
 		return err
 	}
-	stagedDigest, err := localDirectoryDigest(staged.pluginDir())
-	if err != nil {
-		return err
-	}
-	staged.digest = stagedDigest
 	if staged.manifest.ID != watch.PluginID {
 		return fmt.Errorf("插件源码清单 ID %s 与被监视插件 %s 不一致，已停止监听", staged.manifest.ID, watch.PluginID)
 	}
@@ -284,21 +279,10 @@ func (m *Manager) reloadDevWatchedPlugin(ctx context.Context, watch *devWatch, d
 	// Grants survive a reload, but only the subset the new manifest still
 	// declares. A capability the developer removed from plugin.json must not ride
 	// along in the entry or the stored record.
-	declared, declaredErr := ParseCapabilities(staged.manifest.Capabilities)
-	if declaredErr != nil {
-		return declaredErr
+	grants, err = computeUpdatedGrants(grants, staged.manifest, false)
+	if err != nil {
+		return err
 	}
-	stillDeclared := make(map[string]bool, len(declared.Names()))
-	for _, name := range declared.Names() {
-		stillDeclared[name] = true
-	}
-	kept := make([]string, 0, len(grants.Names()))
-	for _, name := range grants.Names() {
-		if stillDeclared[name] {
-			kept = append(kept, name)
-		}
-	}
-	grants, _ = ParseCapabilities(kept)
 
 	commitCtx, commitCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer commitCancel()

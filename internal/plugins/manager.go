@@ -1442,7 +1442,7 @@ func (m *Manager) UninstallWithOptions(ctx context.Context, id string, deleteDat
 				return err
 			}
 		}
-		return saveRecordTx(ctx, tx, record{
+		return saveRecord(ctx, tx, record{
 			id: id, name: name, version: version,
 			manifest: mustJSON(map[string]any{"id": id, "name": name, "version": version}), capabilities: []string{}, source: source,
 			state: StateUninstall, tombstone: true, installedAt: now, updatedAt: now,
@@ -1769,8 +1769,7 @@ func (m *Manager) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+APIPrefix+"/plugins/health", m.handleHealth)
 	mux.HandleFunc("GET "+APIPrefix+"/plugins/updates", m.handleUpdateStatus)
 	mux.HandleFunc("POST "+APIPrefix+"/plugins/updates/check", m.handleUpdateCheck)
-	mux.HandleFunc("POST "+APIPrefix+"/plugins/preview", m.handlePreview)
-	mux.HandleFunc("POST "+APIPrefix+"/plugins/install", m.handleInstall)
+	m.registerLocalRoutes(mux)
 	// Bundled plugins can be restored after the user uninstalled them, and an
 	// unverified host version can be overridden with an explicit confirmation.
 	mux.HandleFunc("POST "+APIPrefix+"/plugins/{id}/restore", m.handleRestore)

@@ -75,13 +75,13 @@ func (m *Manager) Preview(ctx context.Context, root string) (PackagePreview, err
 		return PackagePreview{}, err
 	}
 	defer os.RemoveAll(staging.dir)
-	if err := staging.validate(); err != nil {
+	if err := staging.inspectLocal(); err != nil {
 		return PackagePreview{}, err
 	}
-	staging.digest, err = localDirectoryDigest(staging.pluginDir())
-	if err != nil {
-		return PackagePreview{}, apiError(http.StatusBadRequest, "PLUGIN_PACKAGE_INVALID", redact.Text(err.Error()))
-	}
+	return m.packagePreview(ctx, staging), nil
+}
+
+func (m *Manager) packagePreview(ctx context.Context, staging stagedPackage) PackagePreview {
 	manifest := staging.manifest
 	m.mu.Lock()
 	_, installed := m.entries[manifest.ID]
@@ -97,14 +97,15 @@ func (m *Manager) Preview(ctx context.Context, root string) (PackagePreview, err
 		Compatible:          compatible, Installed: installed, Source: SourceLocal,
 		Upstream: upstreamLabel(manifest), PluginUpstream: manifest.upstreamMetadata(),
 		HasNotice: hasNotice(staging.pluginDir()),
-	}, nil
+	}
 }
 
 type stagedPackage struct {
-	dir      string
-	manifest Manifest
-	data     []byte
-	digest   string
+	localRoot string
+	dir       string
+	manifest  Manifest
+	data      []byte
+	digest    string
 }
 
 func (p stagedPackage) pluginDir() string { return filepath.Join(p.dir, "plugin") }
@@ -131,7 +132,11 @@ func (m *Manager) preparePackage(root string) (_ stagedPackage, resultErr error)
 			_ = os.RemoveAll(staging)
 		}
 	}()
-	pkg := stagedPackage{dir: staging}
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return stagedPackage{}, apiError(http.StatusBadRequest, "PLUGIN_SOURCE_INVALID", "无法定位插件来源")
+	}
+	pkg := stagedPackage{dir: staging, localRoot: abs}
 	if info.IsDir() {
 		err = copyTree(root, pkg.pluginDir())
 	} else {
@@ -201,14 +206,7 @@ func (m *Manager) Install(ctx context.Context, request InstallRequest) (Plugin, 
 	if err := pkg.validate(); err != nil {
 		return Plugin{}, err
 	}
-	if !request.ConfirmPrivileged {
-		for _, name := range *request.Capabilities {
-			if RequiresPrivilege(strings.TrimSpace(name)) {
-				return Plugin{}, apiError(http.StatusBadRequest, "PLUGIN_PRIVILEGED_CONFIRM_REQUIRED", "授予高权限能力前需要明确确认风险")
-			}
-		}
-	}
-	grants, err := m.resolveGrants(pkg.manifest, *request.Capabilities)
+	grants, err := m.confirmLocalGrants(pkg.manifest, request)
 	if err != nil {
 		return Plugin{}, err
 	}
@@ -294,7 +292,7 @@ func (m *Manager) commitLocalInstallLocked(ctx context.Context, pkg stagedPackag
 		manifest: pkg.data, capabilities: grants.Names(), source: SourceLocal, installDigest: digest,
 		state: StateDisabled, installedAt: now, updatedAt: now,
 	}
-	if err := saveRecord(ctx, m.db, stored); err != nil {
+	if err := m.saveLocalInstall(ctx, stored, pkg.localRoot); err != nil {
 		restoreLocalInstall(target, backup)
 		return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_STATE_UNAVAILABLE", "无法保存插件安装状态")
 	}
@@ -549,10 +547,7 @@ func (m *Manager) ReleaseBundled(ctx context.Context, bundled map[string]map[str
 				if existingEntry != nil && (local || existingEntry.manifest.Version == existing) {
 					continue
 				}
-				digest := ContentDigest(files)
-				if !digestMatches(target, digest, nil) {
-					digest = ""
-				}
+				digest := m.matchBundledBuild(manifest, ContentDigest(files), target)
 				if err = m.adoptWithDigest(ctx, id, target, SourceBundled, digest, true); err != nil {
 					return err
 				}

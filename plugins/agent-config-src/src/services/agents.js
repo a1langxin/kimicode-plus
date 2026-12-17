@@ -49,16 +49,8 @@ export function cloneRuleRow(rule) {
 export function normalizePoolResponse(raw) {
   if (raw && typeof raw === "object" && raw[NORMALIZED_POOL] === true) {
     const result = {
-      effortAliases: raw.effortAliases,
-      effortNotice: raw.effortNotice,
-      effortActive: raw.effortActive,
-      effortOptions: raw.effortOptions,
-      revision: raw.revision,
-      entries: Array.isArray(raw.entries) ? raw.entries.map((item) => ({ ...item })) : [],
-      defaultModel: raw.defaultModel,
-      timeoutText: raw.timeoutText,
-      stepsText: raw.stepsText,
-      readbackMatched: raw.readbackMatched,
+      ...raw,
+      entries: raw.entries.map(item => ({ ...item })),
     };
     Object.defineProperty(result, NORMALIZED_POOL, { value: true });
     return result;
@@ -83,7 +75,13 @@ export function normalizePoolResponse(raw) {
   const result = {
     revision: typeof data.revision === "string" ? data.revision : (data.revision != null ? String(data.revision) : ""),
     entries,
-    effortAliases: data.effortAliases ?? {},
+    legacyModelIds: data.legacyModelIds ?? Object.values(data.effortAliases ?? {}),
+    recoverableModelIds: data.recoverableModelIds ?? {},
+    legacyCore: Boolean(data.effortAliases && data.effortMode !== "model"),
+    needsMigration: Object.keys(data.legacyPoolIds ?? {}).length > 0,
+    modelDefaults: data.modelDefaults ?? {},
+    modelEfforts: data.modelEfforts ?? data.fixedEfforts ?? {},
+    commonEffort: data.commonEffort ?? "",
     effortNotice: typeof data.effortNotice === "string" ? data.effortNotice : "",
     effortActive: data.effortActive === true,
     effortOptions: data.effortOptions ?? {},

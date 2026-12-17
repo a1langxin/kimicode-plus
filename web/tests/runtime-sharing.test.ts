@@ -70,6 +70,27 @@ test("shared reads retry failures and expire cached results after 1500 ms", asyn
   assert.equal(await ctx.core.request("sessions.list"), 3);
 });
 
+test("native settings changes invalidate model and pool reads before open panels refresh", async t => {
+  t.mock.method(Date, "now", () => 1000);
+  const view = new EventTarget();
+  const document = { defaultView: view } as unknown as Document;
+  let version = 1;
+  const runtime = createPluginRuntime({ slots: {}, document, request: async () => ({ value: version }) });
+  t.after(() => runtime.dispose());
+  const ctx = await connect(runtime, "test.config", ["config:read", "models:read"]);
+  const read = () => Promise.all(["config.get", "models.list", "agents.pool.get"].map(action => ctx.core.request(action)));
+  assert.deepEqual(await read(), [1, 1, 1]);
+  version++;
+  assert.deepEqual(await read(), [1, 1, 1]);
+  for (const event of ["ekd:official-config-changed", "ekd:config-saved"]) {
+    let refreshing!: ReturnType<typeof read>;
+    view.addEventListener(event, () => { refreshing = read(); }, { once: true });
+    view.dispatchEvent(new Event(event));
+    assert.deepEqual(await refreshing, [version, version, version]);
+    version++;
+  }
+});
+
 test("a scoped event invalidates an in-flight read without caching its stale response", async t => {
   let resolveRead!: (response: unknown) => void;
   let resolvePoll!: (response: unknown) => void;

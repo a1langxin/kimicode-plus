@@ -12,6 +12,7 @@ export function notifyChange(scope, sourceId) {
     const event = new window.CustomEvent(pluginChange, { detail: { scope, sourceId } });
     localEvents.add(event);
     window.dispatchEvent(event);
+    if (scope === "pool") window.dispatchEvent(new window.CustomEvent("ekd:config-saved", { detail: { source: "kimicode-plus.agent-config", sourceId } }));
   }
   if (typeof window.BroadcastChannel !== "function") return;
   const channel = new window.BroadcastChannel(channelName);
@@ -30,6 +31,15 @@ export function subscribeToChanges(scope, sourceId, callback) {
   const refreshPlugin = event => {
     if (!localEvents.has(event)) notify(event.detail?.scope, event.detail?.sourceId);
   };
+  let lastChange;
+  const refreshModels = event => {
+    const { source, changeId } = event.detail ?? {};
+    if (source === "kimicode-plus.agent-config" || (changeId != null && changeId === lastChange)) return;
+    lastChange = changeId;
+    callback();
+  };
+  const modelEvents = scope === "pool" ? ["ekdp-mc:models-updated", "ekd:config-saved"] : [];
+  for (const event of modelEvents) host?.addEventListener(event, refreshModels);
   host?.addEventListener(hostChange, refresh);
   host?.addEventListener(pluginChange, refreshPlugin);
   const channel = typeof host?.BroadcastChannel === "function" ? new host.BroadcastChannel(channelName) : null;
@@ -41,6 +51,7 @@ export function subscribeToChanges(scope, sourceId, callback) {
   }
   return () => {
     listeners.delete(notify);
+    for (const event of modelEvents) host?.removeEventListener(event, refreshModels);
     host?.removeEventListener(hostChange, refresh);
     host?.removeEventListener(pluginChange, refreshPlugin);
     channel?.close();

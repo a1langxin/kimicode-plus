@@ -51,7 +51,7 @@ func TestAgentsPoolEffortKAP(t *testing.T) {
 		}
 	}()
 	lines := bufio.NewScanner(out)
-	var original, savedRevision any
+	var savedRevision any
 	for _, phase := range []string{"ready", "restarted"} {
 		if !lines.Scan() || lines.Text() != phase {
 			t.Fatalf("expected %s, got %q", phase, lines.Text())
@@ -70,11 +70,13 @@ func TestAgentsPoolEffortKAP(t *testing.T) {
 		snapshot := mustAction(t, service, "agents.pool.get", `{}`)
 		t.Log(snapshot)
 		save := func(state map[string]any, fixed map[string]string) map[string]any {
-			return mustAction(t, service, "agents.pool.set", string(marshalJSONValue(map[string]any{"revision": state["revision"], "entries": state["entries"], "defaultModel": state["defaultModel"], "fixedEfforts": fixed})))
+			return mustAction(t, service, "agents.pool.set", string(marshalJSONValue(map[string]any{"revision": state["revision"], "entries": state["entries"], "defaultModel": state["defaultModel"], "fixedEfforts": fixed, "effortMode": "model"})))
 		}
 		if phase == "ready" {
-			original = snapshot["revision"]
-			saved := save(snapshot, map[string]string{"demo/deepseek-v4.1-flash": "high", "demo/second": "low"})
+			saved := save(snapshot, map[string]string{"demo/deepseek-v4.1-flash": "high", "demo/second": "low", "demo/parent": "medium"})
+			if saved["commonEffort"] != nil || saved["legacyModelIds"] != nil || !bytes.Equal(marshalJSONValue(saved["entries"]), marshalJSONValue(snapshot["entries"])) {
+				t.Fatal(saved)
+			}
 			savedRevision = saved["revision"]
 			if _, err := fmt.Fprintln(in, "restart"); err != nil {
 				t.Fatal(err)
@@ -86,17 +88,22 @@ func TestAgentsPoolEffortKAP(t *testing.T) {
 		}
 		var changed map[string]any
 		checkEffortRequests(t, ctx, client, home, func() {
-			changed = save(snapshot, map[string]string{"demo/deepseek-v4.1-flash": "max", "demo/second": "low"})
+			changed = save(snapshot, map[string]string{"demo/deepseek-v4.1-flash": "max", "demo/second": "low", "demo/parent": "medium"})
 			if changed["revision"] == savedRevision {
 				t.Fatal("unchanged revision")
 			}
 		})
 		restored := save(changed, map[string]string{})
-		if restored["revision"] != original {
-			t.Fatal("original pool was not restored", restored)
+		data, err := os.ReadFile(filepath.Join(home, "config.toml"))
+		if err != nil {
+			t.Fatal(err)
 		}
-		if count, err := os.ReadFile(filepath.Join(home, "explore-count")); err != nil || string(count) != "2" {
-			t.Fatal("expected two Explore results", string(count), err)
+		_, doc := effortFixture(t, string(data), nil)
+		if restored["fixedEfforts"] != nil || restored["commonEffort"] != nil || len(doc["models"].(map[string]any)) != 3 || doc["thinking"].(map[string]any)["effort"] != "low" || bytes.Contains(data, []byte("@kp1-")) {
+			t.Fatal("unexpected shared defaults or model list", restored)
+		}
+		if count, err := os.ReadFile(filepath.Join(home, "explore-count")); err != nil || string(count) != "3" {
+			t.Fatal("expected three Explore results", string(count), err)
 		}
 		if _, err := fmt.Fprintln(in, "stop"); err != nil {
 			t.Fatal(err)
@@ -153,18 +160,24 @@ func checkEffortRequests(t *testing.T, ctx context.Context, client *KAPClient, h
 			}
 		}
 		f.Close()
-		if len(rows) < 4 {
+		if len(rows) < 5 {
 			continue
 		}
 		t.Logf("captured requests: %+v", rows)
-		expected := map[string]string{"parent": "low", "deepseek-v4.1-flash": "high", "second": "low"}
-		if len(rows) != 4 || rows[0].Name != "parent" || rows[3].Name != "parent" || rows[1].Name == rows[2].Name || !rows[2].Concurrent {
+		expected := map[string]string{"parent": "low", "child": "medium", "deepseek-v4.1-flash": "high", "second": "low"}
+		if len(rows) != 5 || rows[0].Name != "parent" || rows[4].Name != "parent" || !rows[2].Concurrent {
 			t.Fatal("missing parallel child requests")
 		}
 		for _, r := range rows {
 			if expected[r.Name] != r.Level || r.Level == "" {
 				t.Fatal(r)
 			}
+			if r.Name != "parent" {
+				delete(expected, r.Name)
+			}
+		}
+		if len(expected) != 1 {
+			t.Fatal("missing child", expected)
 		}
 		change()
 		for _, step := range []struct{ flag, level string }{{"resume-next", "high"}, {"new-next", "max"}} {

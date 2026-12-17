@@ -1,10 +1,14 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { api, ApiError, type KctMigrationReport, type KctMigrationResult, type MonitorMigrationResult, type PluginActivity, type PluginList, type PluginPlatformLimitation, type PluginPreview, type PluginRecord, type PluginUpdateItem, type PluginUpdateStatus, type PluginUpstream } from "../api";
+import { api, ApiError, type KctMigrationReport, type KctMigrationResult, type MonitorMigrationResult, type PluginActivity, type PluginList, type PluginPreview, type PluginRecord, type PluginUpdateItem, type PluginUpdateStatus, type PluginUpstream } from "../api";
 import { pluginHostBridge, syncPluginHost } from "../plugin-runtime/host";
 import { readAddonFeatures, writeAddonFeatures, type AddonFeatures, type NativeHost } from "../native";
 import { Icon, type IconName } from "./Icon";
 import { ActionButton, Badge, EmptyState, ErrorNotice, Field, InfoNote, Panel, SkeletonRows, StateBadge, Toggle } from "./ui";
 import { PluginCredentials } from "./PluginCredentials";
+import { AvailablePluginCard } from "./AvailablePluginCard";
+import { AgentGrantRepair } from "./AgentGrantRepair";
+import { PluginUpdateMenu } from "./PluginUpdateMenu";
+import { CapabilityPlatformNotes, CapabilityTitle, PluginGrantChoices } from "./PluginGrantChoices";
 import { requestWindowsReopen } from "./WindowsAttachStatus";
 import { PageError } from "./Surfaces";
 import { errorMessage, errorRecovery, useAction, useResource } from "../lib/useResource";
@@ -96,23 +100,6 @@ export function capabilityLabel(name: string): { title: string; detail: string }
     return { title: `使用凭据 ${ref}`, detail: "在出站请求中由核心注入凭据明文，增强插件本身拿不到明文。" };
   }
   return CAPABILITY_LABELS[name] ?? { title: name, detail: "未识别的能力，请核对增强插件清单。" };
-}
-
-function CapabilityTitle({ name, privileged }: { name: string; privileged: readonly string[] }) {
-  return (
-    <span className="plugin-capability-title">
-      <strong>{capabilityLabel(name).title}</strong>
-      {privileged.includes(name) ? <Badge tone="warn">高权限</Badge> : null}
-    </span>
-  );
-}
-
-function CapabilityPlatformNotes({ name, limitations }: { name: string; limitations?: PluginPlatformLimitation[] }) {
-  return limitations?.filter(item => item.capability === name).map(item => (
-    <span className="capability-detail" key={item.feature}>
-      <Badge tone="warn">需重新打开 Kimi Code</Badge> {item.message}
-    </span>
-  ));
 }
 
 function WindowsPluginReopen({ host }: { host: NativeHost | null }) {
@@ -998,7 +985,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
   const quickBusyRef = useRef<Set<string>>(new Set());
   const syncCountRef = useRef(0);
   const [quickError, setQuickError] = useState<string | null>(null);
-  const [updateSnapshot, setUpdateSnapshot] = useState<PluginUpdateStatus | null>(pluginSettingsCache.updates);
+  const [updateSnapshot, setUpdateSnapshot] = useState<PluginUpdateStatus | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);
   const [updatingPluginId, setUpdatingPluginId] = useState<string | null>(null);
@@ -1113,7 +1100,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
     () => effectivePluginsData?.items ?? [],
     [effectivePluginsData?.items],
   );
-  const current = useMemo(() => items.find(item => item.id === selected) ?? null, [items, selected]);
+  const current = useMemo(() => items.find(item => item.id === selected && item.state !== "UNINSTALLED") ?? null, [items, selected]);
   const detailActive = Boolean(current);
   const previewPrivileged = preview?.privilegedCapabilities ?? [];
   const needsPrivilegeConfirmation = granted.some(name => previewPrivileged.includes(name));
@@ -1182,9 +1169,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
       const visibleAvailable = Object.values(status.items ?? {}).filter(
         item => item.updateAvailable,
       ).length;
-      const installableCount = Object.values(status.items ?? {}).filter(
-        item => item.installed === false && item.installAvailable,
-      ).length;
+      const installableCount = collectOfficialCatalogItems(status.items ?? {}, items).filter(item => item.installAvailable).length;
       if (visibleAvailable > 0) {
         showToast(`发现 ${visibleAvailable} 个官方扩展可在线更新。`);
       } else if (installableCount > 0) {
@@ -1297,14 +1282,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
             : undefined,
         );
       }
-      plugins.reload();
-      const refreshed = await api.plugins.updates().catch(() => null);
-      if (refreshed) {
-        pluginSettingsCache.updates = refreshed;
-        setUpdateSnapshot(refreshed);
-      } else {
-        updates.reload();
-      }
+      await refreshPluginUpdates();
       if (installed.enabled) {
         await maybePromptSchedulerAutoAttach(installed);
       }
@@ -1354,14 +1332,8 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
   }
 
   async function refreshPluginUpdates() {
-    plugins.reload();
-    const refreshed = await api.plugins.updates().catch(() => null);
-    if (refreshed) {
-      pluginSettingsCache.updates = refreshed;
-      setUpdateSnapshot(refreshed);
-    } else {
-      updates.reload();
-    }
+    setUpdateSnapshot(null);
+    await Promise.all([plugins.reload(), updates.reload()]);
   }
 
   async function updateAllPlugins(targets: ReturnType<typeof collectPluginUpdateTargets>) {
@@ -1481,20 +1453,10 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
       if (done) {
         await syncHost();
         setConfirmUninstall(false);
+        if (current?.source === "BUNDLED") setStatusFilter("available");
         setSelected(null);
-        showToast(
-          options?.deleteData
-            ? "增强插件及其本地数据已卸载并删除。"
-            : "增强插件已卸载，相关任务数据已保留。",
-        );
-        plugins.reload();
-        const refreshed = await api.plugins.updates().catch(() => null);
-        if (refreshed) {
-          pluginSettingsCache.updates = refreshed;
-          setUpdateSnapshot(refreshed);
-        } else {
-          updates.reload();
-        }
+        showToast(options?.deleteData ? "增强插件及其本地数据已删除。" : "增强插件已卸载，已保留本地数据。");
+        await refreshPluginUpdates();
       }
       return;
     }
@@ -1559,19 +1521,22 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
     action.clearError();
   }
 
+  async function pickPluginPath(kind: "directory" | "zip") {
+    if (!host) return;
+    if (kind === "directory") {
+      const picked = await host.request<{ path?: string }>("host.pickDirectory", { title: "选择增强插件文件夹" });
+      return picked?.path;
+    }
+    const files = await host.request<Array<{ path: string; name: string }>>("host.pickFiles", { title: "选择增强插件 .zip 包", filters: [{ name: "ZIP 插件包", extensions: ["zip"] }], single: true });
+    return (files?.find(file => /\.zip$/i.test(file.name || file.path)) ?? files?.[0])?.path;
+  }
+
   async function pickInstallPath(kind: "directory" | "zip") {
     if (!host || pickerBusy || previewBusy) return;
     setPickerBusy(kind);
     setInstallError(null);
     try {
-      let path: string | undefined;
-      if (kind === "directory") {
-        const picked = await host.request<{ path?: string }>("host.pickDirectory", { title: "选择增强插件文件夹" });
-        path = picked?.path;
-      } else {
-        const files = await host.request<Array<{ path: string; name: string }>>("host.pickFiles", { title: "选择增强插件 .zip 包", filters: [{ name: "ZIP 插件包", extensions: ["zip"] }], single: true });
-        path = (files?.find(file => /\.zip$/i.test(file.name || file.path)) ?? files?.[0])?.path;
-      }
+      const path = await pickPluginPath(kind);
       if (path) setInstallPath(path);
     } catch (error) {
       setInstallError(errorMessage(error) || "无法打开文件选择器，请手动输入路径。");
@@ -1643,14 +1608,36 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
     }
   }
 
-  async function restore(id: string) {
-    const result = await action.run(() => api.plugins.restore(id));
-    if (result && "state" in result) {
+  async function restore(id: string, repair?: PluginRecord) {
+    if (safeMode || localOpBusy) return;
+    setFlash(null);
+    setQuickError(null);
+    setInstallingOfficialId(id);
+    try {
+      const result = await action.run(async () => {
+        if (repair) {
+          const live = await api.plugins.get(id);
+          if (!live.official || live.revision !== repair.revision || live.version !== repair.version || live.enabled !== repair.enabled) {
+            throw new Error("插件状态已变化，请核对后重新授权。");
+          }
+          await api.plugins.uninstall(id, { deleteData: false });
+          setStatusFilter("available");
+        }
+        const restored = await api.plugins.restore(id);
+        if (repair && !restored.capabilities?.includes("models:write")) {
+          throw new Error("已恢复内置版，但缺少模型写入权限，请更新修改版核心。");
+        }
+        return repair?.enabled ? api.plugins.enable(id) : restored;
+      });
       await syncHost();
-      const meta = resolveExtensionMeta(result.id, result);
-      showToast(`官方扩展「${meta.displayName}」已恢复，保持停用。`);
-      plugins.reload();
-      activity.reload();
+      await refreshPluginUpdates();
+      if (result && "state" in result) {
+        setStatusFilter("installed");
+        openDetail(id);
+        showToast(`已恢复内置版 v${result.version}，${result.enabled ? "已启用。" : "请点击「启用增强插件」。"}`);
+      }
+    } finally {
+      setInstallingOfficialId(null);
     }
   }
 
@@ -1808,37 +1795,6 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
     );
   })() : null;
 
-  if (current && current.state === "UNINSTALLED") {
-    const meta = resolveExtensionMeta(current.id, current);
-    return (
-      <div className={embedded ? "ekds-plugins ekds-subpage" : "page"} data-ekd-plugin-detail={current.id}>
-        <button type="button" className="ekds-back" ref={backRef} onClick={closeDetail}>
-          <Icon name="arrowRight" size={14} />返回增强插件
-        </button>
-        <div className="plugins-detail-head">
-          <div className="plugins-detail-title">
-            <h2>{meta.displayName}</h2>
-            <span className="num">{current.id} · v{current.version}</span>
-          </div>
-          <StateBadge state={current.state} tone={stateTone(current.state)} label={PLAIN_STATE[current.state] ?? stateLabel(current.state)} />
-        </div>
-        {toastBanner}
-        {syncNotice}
-        {action.error ? (
-          <ErrorNotice message={errorMessage(action.error)} recovery={errorRecovery(action.error)} onDismiss={action.clearError} />
-        ) : null}
-        <Panel title="已卸载的官方扩展">
-          <p className="panel-note">
-            该扩展已被卸载。你可以恢复并重新启用，或返回目录重新安装最新版本。
-          </p>
-          <ActionButton icon="refresh" onClick={() => void restore(current.id)} busy={action.busy || syncing}>
-            恢复官方扩展
-          </ActionButton>
-        </Panel>
-      </div>
-    );
-  }
-
   if (current) {
     const capabilities = current.capabilities ?? [];
     const privileged = current.privilegedCapabilities ?? [];
@@ -1847,7 +1803,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
       || (current.declaredCapabilities ?? []).includes("schedule:manage");
     const currentUpdate = updateItems[current.id];
     const hasUpdate = Boolean(currentUpdate?.updateAvailable);
-    const isUpdatingThis = updatingPluginId === current.id;
+    const isUpdatingThis = updatingPluginId === current.id || installingOfficialId === current.id;
     const meta = resolveExtensionMeta(current.id, {
       name: current.name,
       description: current.description,
@@ -1964,6 +1920,13 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
           </section>
         ) : null}
 
+        <AgentGrantRepair
+          key={current.id}
+          plugin={current}
+          missing={ungranted}
+          disabled={safeMode || localOpBusy || checkingUpdates}
+          onRepair={() => void restore(current.id, current)}
+        />
         {current.error ? <PluginFaultNotice reason={current.error} /> : null}
         {current.platformLimitations?.length ? <WindowsPluginReopen host={host} /> : null}
         {!current.enabled && !current.compatible ? (
@@ -2042,7 +2005,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
                       <li key={name}>
                         <Icon name="check" size={14} />
                         <div>
-                          <CapabilityTitle name={name} privileged={privileged} />
+                          <CapabilityTitle title={label.title} high={privileged.includes(name)} />
                           <p>{label.detail}</p>
                           <CapabilityPlatformNotes name={name} limitations={current.platformLimitations} />
                         </div>
@@ -2137,7 +2100,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
 
         <div className="plugin-danger-bar">
           <p className="panel-note">
-            卸载会删除扩展文件及其本地数据；官方扩展卸载后可随时在目录中重新安装。
+            卸载会删除扩展文件及其本地数据。
           </p>
           <ActionButton
             variant="danger"
@@ -2164,7 +2127,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
               {hasScheduler ? "该扩展创建的定时任务也可选择保留或一并删除。" : ""}
             </p>
             <p className="plugin-modal-trust">
-              官方扩展卸载后不会自动恢复，需要时可随时从插件目录重新安装。
+              {current.defaultInstalled ? "卸载后，可在「未安装」中点击「恢复内置版」。" : "需要时可以重新安装插件。"}
             </p>
             <div className="plugin-modal-actions">
               <ActionButton variant="quiet" onClick={() => setConfirmUninstall(false)} disabled={action.busy || syncing}>
@@ -2207,7 +2170,9 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
     categoryFilter,
   });
 
-  const officialConfirmItem = officialConfirmId ? updateItems[officialConfirmId] ?? null : null;
+  const officialConfirmItem = officialConfirmId
+    ? collectOfficialCatalogItems(updateItems, items).find(item => item.pluginId === officialConfirmId)
+    : null;
 
   function renderCatalogCard(card: CatalogCardItem) {
     if (card.kind === "installed-plugin") {
@@ -2363,45 +2328,19 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
       );
     }
 
-    const { update: item, meta } = card;
-    const catalogView = describeOfficialCatalogItem(item, effectiveUpdates?.state);
-    const isInstalling = installingOfficialId === item.pluginId;
     return (
-      <li
+      <AvailablePluginCard
         key={card.id}
-        className="plugin-card"
-        data-ekd-plugin-card={item.pluginId}
-        data-ekd-catalog-plugin={item.pluginId}
-        data-ekd-card-state="available"
-        data-ekd-catalog-installable={catalogView.blocked ? "false" : "true"}
-      >
-        <div className="plugin-card-top">
-          <div className="plugin-card-title-wrap">
-            <span className="plugin-card-icon" aria-hidden="true">
-              <Icon name={meta.icon} size={15} />
-            </span>
-            <strong className="plugin-card-name" title={meta.displayName}>{meta.displayName}</strong>
-          </div>
-          <div className="plugin-card-control">
-            <button
-              type="button"
-              className="plugin-card-action"
-              disabled={safeMode || catalogView.blocked || installingOfficialId !== null || updateOperationsBusy}
-              title={catalogView.blockedReason ?? `安装「${meta.displayName}」`}
-              onClick={() => {
-                setModalError(null);
-                setOfficialConfirmId(item.pluginId);
-              }}
-            >
-              {isInstalling ? "安装中…" : catalogView.actionLabel}
-            </button>
-          </div>
-        </div>
-        <p className="plugin-card-desc" title={meta.shortDescription}>{meta.shortDescription}</p>
-        <div className="plugin-card-foot">
-          <span className="plugin-card-entry" title={`入口：${meta.entryHint}`}>入口：{meta.entryHint}</span>
-        </div>
-      </li>
+        card={card}
+        updateState={effectiveUpdates?.state}
+        busy={installingOfficialId === card.id}
+        disabled={safeMode || localOpBusy || checkingUpdates}
+        onRestore={id => void restore(id)}
+        onInstall={id => {
+          setModalError(null);
+          setOfficialConfirmId(id);
+        }}
+      />
     );
   }
 
@@ -2448,16 +2387,19 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
               <span>{batchUpdateRunning ? "批量更新中…" : `全部更新（${batchUpdateTargets.length}）`}</span>
             </button>
           ) : null}
-          <button
-            type="button"
-            className="plugins-tool-btn"
-            onClick={() => void checkUpdates()}
-            disabled={checkingUpdates || updateOperationsBusy || installingOfficialId !== null}
-          >
-            <Icon name="refresh" size={13} />
-            <span>{checkingUpdates ? "检查中…" : "检查更新"}</span>
-            {availableUpdatesCount > 0 ? <span className="plugin-update-dot" aria-label={`有 ${availableUpdatesCount} 个更新`} /> : null}
-          </button>
+          <PluginUpdateMenu
+            checking={checkingUpdates}
+            checkOnline={checkUpdates}
+            count={availableUpdatesCount}
+            onlineDisabled={checkingUpdates || updateOperationsBusy || installingOfficialId !== null}
+            disabled={safeMode || localOpBusy || checkingUpdates || installOpen}
+            pick={host ? pickPluginPath : undefined}
+            capabilityLabel={capabilityLabel}
+            onChange={async () => {
+              await syncHost();
+              await refreshPluginUpdates();
+            }}
+          />
           <button
             type="button"
             className="plugins-tool-btn"
@@ -2565,43 +2507,9 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
               ) : (
                 <>
                   <p className="panel-note">勾选你愿意授予的能力。未勾选的能力增强插件无法使用。</p>
-                  <ul className="capability-list">
-                    {preview.capabilities.map(name => {
-                      const label = capabilityLabel(name);
-                      return (
-                        <li key={name}>
-                          <label className="capability-choice">
-                            <input
-                              type="checkbox"
-                              checked={granted.includes(name)}
-                              disabled={action.busy || syncing}
-                              onChange={event => {
-                                const checked = event.target.checked;
-                                setGranted(current => checked ? [...current, name] : current.filter(item => item !== name));
-                                if (previewPrivileged.includes(name)) setConfirmPrivileged(false);
-                              }}
-                            />
-                            <span>
-                              <CapabilityTitle name={name} privileged={previewPrivileged} />
-                              <span className="capability-detail">{label.detail}</span>
-                              <CapabilityPlatformNotes name={name} limitations={preview.platformLimitations} />
-                            </span>
-                          </label>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                  {needsPrivilegeConfirmation ? (
-                    <InfoNote tone="warn">
-                      <p><strong>授予高权限前请确认来源</strong></p>
-                      <p>高权限允许增强插件直接操作你勾选的宿主功能。请确认你信任插件来源和代码。</p>
-                      <label className="capability-choice">
-                        <input type="checkbox" checked={confirmPrivileged} disabled={action.busy || syncing}
-                          onChange={event => setConfirmPrivileged(event.target.checked)} />
-                        <span>我信任该插件来源，确认授予上述高权限能力</span>
-                      </label>
-                    </InfoNote>
-                  ) : null}
+                  <PluginGrantChoices preview={preview} granted={granted} setGranted={setGranted}
+                    confirmed={confirmPrivileged} setConfirmed={setConfirmPrivileged} disabled={action.busy || syncing}
+                    capabilityLabel={capabilityLabel} />
                   {granted.length < preview.capabilities.length ? (
                     <InfoNote tone="warn">
                       <p>你只授予了 {granted.length} / {preview.capabilities.length} 项能力。</p>
@@ -2662,6 +2570,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
       ) : null}
 
       {quickError ? <ErrorNotice message={quickError} onDismiss={() => setQuickError(null)} /> : null}
+      {!installOpen && action.error ? <ErrorNotice message={errorMessage(action.error)} onDismiss={action.clearError} /> : null}
 
       {coldLoading ? (
         <div className="plugin-card-grid" data-ekd-plugin-skeleton="true" aria-busy="true" aria-label="正在加载扩展目录">

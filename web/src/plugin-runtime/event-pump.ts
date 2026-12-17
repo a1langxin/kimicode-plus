@@ -1,5 +1,5 @@
 import type { Bridge } from "./bridge.js";
-import { PluginError, type Disposable, type PlannerThread } from "./context.js";
+import { PluginError, type Disposable, type PlannerThread, type PluginContext } from "./context.js";
 import type { Scope } from "./scope.js";
 
 interface Subscriber {
@@ -46,6 +46,28 @@ function attachEventEnvelope(value: unknown, sequence?: number, bootId?: string)
   }
   if (bootId && !("_bootId" in payload)) payload._bootId = bootId;
   return payload;
+}
+
+/**
+ * Mirrors `EventScopeAllowed` in the core. Session scopes need sessions:read,
+ * planner threads need planner:run, and internal scopes map to their exact
+ * capability grants. An unlisted scope belongs to nobody, so it is never granted
+ * here even if a future core starts publishing it.
+ */
+function eventScopeGranted(granted: string[], scope: string): boolean {
+  // `activity` is the counters-only stream (turn and tool lifecycle) published
+  // by the core: it never carries message text, so it sits with metrics:read
+  // rather than sessions:read.
+  if (scope === "cache" || scope === "automation" || scope === "activity") {
+    return granted.includes("metrics:read");
+  }
+  if (scope === "keepalive") return granted.includes("automation:manage");
+  if (scope === "schedule") return granted.includes("schedule:manage");
+  if (scope === "recovery") return granted.includes("recovery:manage") || granted.includes("metrics:read");
+  if (scope === "accounts") return granted.includes("accounts:read");
+  if (scope.startsWith("session:")) return granted.includes("sessions:read");
+  if (scope.startsWith("planner:")) return granted.includes("planner:run");
+  return false;
 }
 
 export function createEventPump<Origin>(
@@ -248,46 +270,79 @@ export function createEventPump<Origin>(
     schedule();
   }
 
+  function subscribe(
+    id: string,
+    token: string,
+    bridge: Bridge,
+    scope: string,
+    listener: (payload: unknown) => void,
+    owner: Scope,
+    origin: Origin,
+    allowsScope: (scope: string) => boolean,
+  ): Disposable {
+    let group = groups.get(id);
+    if (!group || group.origin !== origin) {
+      release(id);
+      group = { id, token, bridge, origin, allowsScope, subscriptions: new Set(), cursor: new Map(), failures: 0, retryAt: 0 };
+      groups.set(id, group);
+    }
+    const current = group;
+    const dispose = () => {
+      owner.remove(dispose);
+      if (!current.subscriptions.delete(subscription) || groups.get(id) !== current) return;
+      if (current.subscriptions.size === 0) release(id);
+      else if (!scopesFor(current).includes(scope)) {
+        current.cursor.delete(scope);
+        if (current.job?.leader === current) interrupt(current.job);
+        schedule();
+      }
+    };
+    const subscription = { scope, listener, dispose };
+    const newScope = !scopesFor(current).includes(scope);
+    current.subscriptions.add(subscription);
+    if (newScope && current.job) interrupt(current.job);
+    if (!current.failures) current.retryAt = 0;
+    if (!batchUnsupported && !current.job) {
+      const interests = scopesFor(current);
+      for (const job of jobs) {
+        if (job.members.length >= 33) continue;
+        const wanted = scopesFor(job.leader);
+        if (!wanted.some(name => name.startsWith("planner:")) && !interests.some(name => name.startsWith("planner:"))
+            && (interests.every(job.leader.allowsScope) || wanted.every(current.allowsScope))) {
+          interrupt(job);
+          break;
+        }
+      }
+    }
+    schedule();
+    owner.add(dispose);
+    return { dispose };
+  }
+
+  function forPlugin(
+    id: string,
+    token: string,
+    bridge: Bridge,
+    owner: Scope,
+    origin: Origin,
+    granted: string[],
+    isLive: () => boolean,
+  ): PluginContext["events"] {
+    const allowsScope = (scope: string) => eventScopeGranted(granted, scope);
+    return {
+      on(name, listener) {
+        if (!isLive()) return { dispose() {} };
+        if (!allowsScope(name)) {
+          throw new PluginError(403, "PLUGIN_CAPABILITY_DENIED", `插件没有订阅 ${name} 事件的能力`);
+        }
+        return subscribe(id, token, bridge, name, listener, owner, origin, allowsScope);
+      },
+    };
+  }
+
   return {
-    subscribe(id: string, token: string, bridge: Bridge, scope: string, listener: (payload: unknown) => void, owner: Scope, origin: Origin, allowsScope: (scope: string) => boolean): Disposable {
-      let group = groups.get(id);
-      if (!group || group.origin !== origin) {
-        release(id);
-        group = { id, token, bridge, origin, allowsScope, subscriptions: new Set(), cursor: new Map(), failures: 0, retryAt: 0 };
-        groups.set(id, group);
-      }
-      const current = group;
-      const dispose = () => {
-        owner.remove(dispose);
-        if (!current.subscriptions.delete(subscription) || groups.get(id) !== current) return;
-        if (current.subscriptions.size === 0) release(id);
-        else if (!scopesFor(current).includes(scope)) {
-          current.cursor.delete(scope);
-          if (current.job?.leader === current) interrupt(current.job);
-          schedule();
-        }
-      };
-      const subscription = { scope, listener, dispose };
-      const newScope = !scopesFor(current).includes(scope);
-      current.subscriptions.add(subscription);
-      if (newScope && current.job) interrupt(current.job);
-      if (!current.failures) current.retryAt = 0;
-      if (!batchUnsupported && !current.job) {
-        const interests = scopesFor(current);
-        for (const job of jobs) {
-          if (job.members.length >= 33) continue;
-          const wanted = scopesFor(job.leader);
-          if (!wanted.some(name => name.startsWith("planner:")) && !interests.some(name => name.startsWith("planner:"))
-              && (interests.every(job.leader.allowsScope) || wanted.every(current.allowsScope))) {
-            interrupt(job);
-            break;
-          }
-        }
-      }
-      schedule();
-      owner.add(dispose);
-      return { dispose };
-    },
+    subscribe,
+    forPlugin,
     release,
     stop() {
       stopped = true;

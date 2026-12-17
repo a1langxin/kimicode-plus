@@ -83,9 +83,9 @@ Inline 入口从 Blob 导入宿主同一 realm，SDK 能力只限制跨桥动作
 ### 6. 超时刷新轮询与权限
 
 - **超时与取消**。巡检、探测和普通读取使用 SDK 的 `signal`，按请求/批次设时限和可取消状态，过期回复按 generation 丢弃。超时后展示已返回的数据和本次未完成项。提交类操作区分「未送达」与「结果未知」，先做回读或回执核对。证据见 [`web/src/plugin-sdk/index.ts:24–29`](../web/src/plugin-sdk/index.ts#L24-L29)、[`guard/renderer.js:1783–1813`](../plugins/guard/renderer.js#L1783-L1813)、[`diagnostics/frame.js:2280–2296`](../plugins/diagnostics/frame.js#L2280-L2296)。
-- **刷新与生命周期**。按稳定 ID 增量更新卡片，编辑区、滚动和选区挂在稳定容器，校验中文输入法组合态。注册异步资源前建立清理袋，返回后检查生命周期，避免重复释放宿主已托管的挂载。长列表用索引、分频与退避合并请求。证据见 [`runtime.ts:2420–2520`](../web/src/plugin-runtime/runtime.ts#L2420-L2520)、[`profiles/renderer.js:3709–3786`](../plugins/profiles/renderer.js#L3709-L3786)。
+- **刷新与生命周期**。按稳定 ID 增量更新卡片，编辑区、滚动和选区挂在稳定容器，校验中文输入法组合态。注册异步资源前建立清理袋，返回后检查生命周期，避免重复释放宿主已托管的挂载。长列表用索引、分频与退避合并请求。证据见 [挂载与清理](../web/src/plugin-runtime/mount-lifecycle.ts)、[`profiles/renderer.js:3709–3786`](../plugins/profiles/renderer.js#L3709-L3786)。
 - **后台轮询**。窗口隐藏或表面不可见时暂停展示型轮询并释放排队刷新，恢复后合并补读。保留对真正后台任务、审批、定时和提醒有业务意义的事件订阅；未知覆盖率要显示。证据见 [`monitor-src/src/datasource.js:377–384`](../plugins/monitor-src/src/datasource.js#L377-L384)、[`worktree/frame.js:1300–1322`](../plugins/worktree/frame.js#L1300-L1322)。
-- **耦合与权限**。去掉通过兄弟插件 DOM 或私有 store 获取状态的方式，改用宿主槽位或版本化命令快照，目标缺席时提供独立降级和有限重试。按清单、动作、订阅和宿主贡献点一起核对授权。`diagnostics`、`ledger` 的 `ui:main-area` 是可优先收窄的候选。三个 sandbox 包的 `commands` 仍承载清单声明的打开命令，是否保留要以入口需求和宿主注册为准。证据见 [`profiles/renderer.js:1494–1507`](../plugins/profiles/renderer.js#L1494-L1507)、[`guard/renderer.js:1345–1380`](../plugins/guard/renderer.js#L1345-L1380)、[`runtime.ts:284–303`](../web/src/plugin-runtime/runtime.ts#L284-L303)、[`362–375`](../web/src/plugin-runtime/runtime.ts#L362-L375)。
+- **耦合与权限**。去掉通过兄弟插件 DOM 或私有 store 获取状态的方式，改用宿主槽位或版本化命令快照，目标缺席时提供独立降级和有限重试。按清单、动作、订阅和宿主贡献点一起核对授权。`diagnostics`、`ledger` 的 `ui:main-area` 是可优先收窄的候选。三个 sandbox 包的 `commands` 仍承载清单声明的打开命令，是否保留要以入口需求和宿主注册为准。证据见 [`profiles/renderer.js:1494–1507`](../plugins/profiles/renderer.js#L1494-L1507)、[`guard/renderer.js:1345–1380`](../plugins/guard/renderer.js#L1345-L1380)、[命令注册与回收](../web/src/plugin-runtime/commands.ts)、[沙箱命令接入](../web/src/plugin-runtime/sandbox-module.ts)。
 
 ## 官方插件逐项积压
 
@@ -194,9 +194,9 @@ Inline 入口从 Blob 导入宿主同一 realm，SDK 能力只限制跨桥动作
 - **P2-03 并发导致跳过的探测计为失败。** 返回明确 `skipped`，完成页分别统计通过、失败、跳过与取消。 [`frame.js:2267`](../plugins/diagnostics/frame.js#L2267)、[`2338–2341`](../plugins/diagnostics/frame.js#L2338-L2341)
 - **P2-04 每个结果整页重建、全量落盘。** 稳定进度和结果节点，探测历史按字节预算合并提交。 [`frame.js:1947–1987`](../plugins/diagnostics/frame.js#L1947-L1987)、[`2343`](../plugins/diagnostics/frame.js#L2343)
 - **P2-05 翻页全量重算聚类。** 保留历史时间线和缓存，追加旧页时只连接受影响的链。 [`frame.js:2229–2249`](../plugins/diagnostics/frame.js#L2229-L2249)
-- **P2-06 成功探测路径缺插件侧脱敏。** 当前 `sanitizeMCPTestPayload` 宿主白名单限制输出字段，扩字段后会有风险。成功和失败都走 `redactor`，报告和 `lastError` 再核对输出。 [`frame.js:2290–2295`](../plugins/diagnostics/frame.js#L2290-L2295)、[`internal/plugins/v2.go:2299–2335`](../internal/plugins/v2.go#L2299-L2335)
+- **P2-06 成功探测路径缺插件侧脱敏。** 宿主通过 [`sanitizeMCPTestWhitelisted`](../internal/plugins/v2_mcp_probe.go) 限制输出字段，扩字段后会有风险。成功和失败都走 `redactor`，报告和 `lastError` 再核对输出。 [`frame.js:2290–2295`](../plugins/diagnostics/frame.js#L2290-L2295)
 - **P2-07 静默刷新清除展开区的选区和滚动。** 错误卡和导出文本用稳定节点，按 ID 更新。 [`frame.js:2000–2009`](../plugins/diagnostics/frame.js#L2000-L2009)、[`3471–3485`](../plugins/diagnostics/frame.js#L3471-L3485)
-- **P2-08 清单的 `ui:main-area` 可收窄。** 当前贡献点是右栏，保留其打开入口及 `commands`。虽 frame 未手动注册，宿主会注册声明式命令。核对 popout 和右栏后移除未用主区权限。 [`plugin.json:17–40`](../plugins/diagnostics/plugin.json#L17-L40)、[`runtime.ts:345–375`](../web/src/plugin-runtime/runtime.ts#L345-L375)
+- **P2-08 清单的 `ui:main-area` 可收窄。** 当前贡献点是右栏，保留其打开入口及 `commands`。虽 frame 未手动注册，宿主会注册声明式命令。核对 popout 和右栏后移除未用主区权限。 [`plugin.json:17–40`](../plugins/diagnostics/plugin.json#L17-L40)、[宿主命令注册](../web/src/plugin-runtime/commands.ts)
 
 **三秒上手与状态**：首屏「检查工具连接，找到这串报错最早的原因」，将「MCP」展开解释为工具服务。空态提供检查当前会话或测一个服务。进度分已测、等待、超时、取消，结果卡给首条原因、所属工具和来源会话，错误可单项重试。导出前显示可见脱敏范围。
 
@@ -265,7 +265,7 @@ Inline 入口从 Blob 导入宿主同一 realm，SDK 能力只限制跨桥动作
 - **P2-04 快照裁剪后展示裁剪前的数量。** 存实际存档的命令与声明数量，明示仅保留 Markdown 等模式。 [`frame.js:2381–2397`](../plugins/ledger/frame.js#L2381-L2397)、[`2817`](../plugins/ledger/frame.js#L2817)、[`3898–3922`](../plugins/ledger/frame.js#L3898-L3922)
 - **P2-05 静默刷新重建导出框。** 保留编辑框、选区和内部滚动，命令区域增量渲染。 [`frame.js:2715–2723`](../plugins/ledger/frame.js#L2715-L2723)、[`3963–4027`](../plugins/ledger/frame.js#L3963-L4027)
 - **P2-06 勾选复选框就重画整页。** 仅更新勾选集合、计数、按钮可用性。 [`frame.js:3430–3435`](../plugins/ledger/frame.js#L3430-L3435)
-- **P2-07 清单的 `ui:main-area` 可收窄。** 当前贡献点是右栏，宿主负责 `commands` 声明式注册。保留打开入口和命令，核对 popout 与右栏后收窄主区权限。 [`plugin.json:17–39`](../plugins/ledger/plugin.json#L17-L39)、[`runtime.ts:345–375`](../web/src/plugin-runtime/runtime.ts#L345-L375)
+- **P2-07 清单的 `ui:main-area` 可收窄。** 当前贡献点是右栏，宿主负责 `commands` 声明式注册。保留打开入口和命令，核对 popout 与右栏后收窄主区权限。 [`plugin.json:17–39`](../plugins/ledger/plugin.json#L17-L39)、[宿主命令注册](../web/src/plugin-runtime/commands.ts)
 
 **三秒上手与状态**：首屏「点开就知道它真的跑了哪些测试」，示例并排展示结果、范围与证据出处。空态说明暂无工具回执，可载入更早记录。运行态显示核对的时间/记录范围。结果用「证据支持／矛盾／证据不足」，失败时允许回源或加载缺页，导出前标清选中范围和已裁剪项。
 
@@ -342,7 +342,7 @@ Inline 入口从 Blob 导入宿主同一 realm，SDK 能力只限制跨桥动作
 
 `kimicode-plus.pass` 1.0.2 · inline · `renderer.js`。**价值**：临时让当前会话的少量已选操作自动通过确认，随时能撤销。
 
-宿主审批门禁会重读通行证、验证撤销/过期，并在实际文件系统下约束路径；现有命令语义判定在插件。审计整改要保留路径、会话、授权范围和未知回执边界。 [`internal/plugins/v2.go:2824`](../internal/plugins/v2.go#L2824)、[`2987`](../internal/plugins/v2.go#L2987)、[`renderer.js:2671–2682`](../plugins/pass/renderer.js#L2671-L2682)
+宿主审批门禁会重读通行证、验证撤销/过期，并在实际文件系统下约束路径；现有命令语义判定在插件。审计整改要保留路径、会话、授权范围和未知回执边界。 [通行证与路径校验](../internal/plugins/v2_pass_guard.go)、[`renderer.js:2671–2682`](../plugins/pass/renderer.js#L2671-L2682)
 
 **代码级优化清单**
 
@@ -377,7 +377,7 @@ Inline 入口从 Blob 导入宿主同一 realm，SDK 能力只限制跨桥动作
 - **P2-02 订阅缺失或失败时无自动回读。** 绑定会话且表面可见时低频退避回读，显示观测未实时连接。 [`renderer.js:1419–1432`](../plugins/pet/renderer.js#L1419-L1432)
 - **P2-03 每帧检查图集、状态事件又重启动画。** 按 blob 与配置版本缓存网格，循环只在可见性或挂载变化时重启。 [`renderer.js:2639–2663`](../plugins/pet/renderer.js#L2639-L2663)、[`2828–2835`](../plugins/pet/renderer.js#L2828-L2835)、[`2976–2977`](../plugins/pet/renderer.js#L2976-L2977)
 - **P2-04 LRU 淘汰可复写所选形象。** 保留活动图集，淘汰只影响解码缓存，按需重解码。 [`renderer.js:1626–1633`](../plugins/pet/renderer.js#L1626-L1633)
-- **P2-05 发行图稿与实际入口资源有重叠候选。** renderer 内置形象使用 WebP，按资源声明、引用图、源资产和许可证核对 SVG 后再移出冗余发行文件。`trimFrames` 已有渲染调用，保留并验证裁剪效果。 [`renderer.js:2803`](../plugins/pet/renderer.js#L2803)、[`2838`](../plugins/pet/renderer.js#L2838)、[`4498`](../plugins/pet/renderer.js#L4498)、[artwork](../plugins/pet/artwork)
+- **P2-05 发行图稿与实际入口资源有重叠候选。** renderer 内置形象使用 WebP，按资源声明、引用图、源资产和许可证核对 SVG 后再移出冗余发行文件。`trimFrames` 已有渲染调用，保留并验证裁剪效果。 [`renderer.js:2803`](../plugins/pet/renderer.js#L2803)、[`2838`](../plugins/pet/renderer.js#L2838)、[`4498`](../plugins/pet/renderer.js#L4498)、[artwork](../plugins/pet-src/artwork)
 
 **三秒上手与状态**：首次「小挂件会告诉你正在跑或等你确认的会话」，提供预览形象和关闭入口。无会话时显示普通闲置样式。点击气泡给对应会话，导入显示文件和进展，成功可立即预览，错误逐文件显示额度/尺寸或格式问题并保留旧形象。
 
@@ -529,7 +529,7 @@ Inline 入口从 Blob 导入宿主同一 realm，SDK 能力只限制跨桥动作
 - **P2-02 仓库匹配 fallback 两支相同。** 明确 common dir 与 worktree ID 的降级规则，归并已匹配结果，覆盖 worktree 部分失败。 [`frame.js:645–654`](../plugins/worktree/frame.js#L645-L654)、[`688`](../plugins/worktree/frame.js#L688)
 - **P2-03 用 `dirtyCount` 和列表差推断截断。** 以宿主 `truncated` 标记为权威，折叠目录与逐文件列表分别说明。计数差是否触发取决于宿主输出形态。 [`frame.js:577`](../plugins/worktree/frame.js#L577)、[`955–966`](../plugins/worktree/frame.js#L955-L966)
 - **P2-04 每轮重建所有卡，内部文件滚动丢失。** 按 repo/worktree key 局部更新并复用已展开的文件列表。 [`frame.js:213`](../plugins/worktree/frame.js#L213)、[`2332–2417`](../plugins/worktree/frame.js#L2332-L2417)、[`2681–2689`](../plugins/worktree/frame.js#L2681-L2689)
-- **P2-05 核对命令贡献的长期保留。** `frame.js` 没手动注册命令，清单贡献仍由宿主按 `commands` 能力注册。保留现有打开入口；若产品明确停用命令入口，同一版本同时移除命令贡献与多余能力。 [`plugin.json:17–39`](../plugins/worktree/plugin.json#L17-L39)、[`runtime.ts:362–375`](../web/src/plugin-runtime/runtime.ts#L362-L375)
+- **P2-05 核对命令贡献的长期保留。** `frame.js` 没手动注册命令，清单贡献仍由宿主按 `commands` 能力注册。保留现有打开入口；若产品明确停用命令入口，同一版本同时移除命令贡献与多余能力。 [`plugin.json:17–39`](../plugins/worktree/plugin.json#L17-L39)、[宿主命令注册](../web/src/plugin-runtime/commands.ts)
 
 **三秒上手与状态**：首屏「看看哪两个对话正在改同一份文件」，配当前仓库与会话示例。空态解释没检测到仓库、暂无第二个会话或暂无冲突。扫描显示仓库数及覆盖范围，结果按共享目录/同文件列会话与分支。失败展示读取错误或扫描截断，支持重试单个仓库或查看源会话。
 

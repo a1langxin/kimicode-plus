@@ -49,8 +49,8 @@ func TestHostUIVersionComparisonTracksEmbeddedVersion(t *testing.T) {
 }
 
 func TestHostUIEmbeddedVersionSelection(t *testing.T) {
-	if webassets.EmbeddedHostUIVersion != "0.2.29-local.1" {
-		t.Fatalf("embedded Host UI version = %q, want 0.2.29-local.1", webassets.EmbeddedHostUIVersion)
+	if webassets.EmbeddedHostUIVersion != "0.2.29-local.4" {
+		t.Fatalf("embedded Host UI version = %q, want 0.2.29-local.4", webassets.EmbeddedHostUIVersion)
 	}
 	pub, priv, err := ed25519.GenerateKey(nil)
 	if err != nil {
@@ -73,7 +73,10 @@ func TestHostUIEmbeddedVersionSelection(t *testing.T) {
 		{"locked 0.2.19 on 0.2.28", "0.2.19", "embedded", true},
 		{"older 0.2.26 on 0.2.28", "0.2.26", "embedded", true},
 		{"original release", "0.2.28", "embedded", true},
-		{"same version", "0.2.29-local.1", "embedded", true},
+		{"same version", "0.2.29-local.4", "embedded", true},
+		{"previous local UI", "0.2.29-local.3", "embedded", true},
+		{"older local UI", "0.2.29-local.2", "embedded", true},
+		{"earlier local UI", "0.2.29-local.1", "embedded", true},
 		{"older local prerelease", "0.2.29-local.0", "embedded", true},
 		{"same release prerelease", "0.2.28-rc.1", "embedded", true},
 		{"newer prerelease", "0.2.29-rc.1", "hot-update", false},

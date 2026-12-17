@@ -276,7 +276,45 @@ func TestProviderChatVaultAndLocalFeatures(t *testing.T) {
 		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "PLUGIN_CAPABILITY_DENIED") {
 			t.Fatalf("capability gate did not deny config.save: %d %s", w.Code, w.Body.String())
 		}
-		require(call("POST", "/plugins/"+installed.ID+"/disable", map[string]any{}, ""), 200)
+		for _, route := range []string{"local", "local-source", "local-apply"} {
+			path := "/enhance/v1/plugins/updates/" + route
+			if !allowedWindowsBridgeFetch("POST", path) || allowedWindowsBridgeFetch("GET", path) {
+				t.Fatalf("Windows bridge local route: %s", path)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(pluginRoot, "renderer.js"), []byte("export function activate(){return 2}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		check := call("POST", "/plugins/updates/local", map[string]any{}, "")
+		require(check, 200)
+		var local struct {
+			Items []struct {
+				ID, Root string
+				Changed  bool
+				Revision int64
+				Preview  struct{ PackageDigest string }
+			}
+		}
+		if err := json.Unmarshal(check.Body.Bytes(), &local); err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range local.Items {
+			if row.ID != installed.ID || !row.Changed || row.Root != pluginRoot {
+				continue
+			}
+			body := map[string]any{"id": row.ID, "revision": row.Revision, "root": row.Root}
+			require(call("POST", "/plugins/updates/local-source", body, ""), 204)
+			body["packageDigest"] = row.Preview.PackageDigest
+			updated := call("POST", "/plugins/updates/local-apply", body, "")
+			require(updated, 200)
+			if !strings.Contains(updated.Body.String(), `"enabled":true`) || strings.Contains(updated.Body.String(), `"token":`) {
+				t.Fatal(updated.Body.String())
+			}
+			require(actionWithTokenFor(installed.ID, "runtime.info", map[string]any{}, enabled.Token), 401)
+			require(call("POST", "/plugins/"+installed.ID+"/disable", map[string]any{}, ""), 200)
+			return
+		}
+		t.Fatal("missing local update", check.Body.String())
 	})
 	require(call("POST", "/credentials/lock", map[string]any{}, ""), 200)
 	app.Close()

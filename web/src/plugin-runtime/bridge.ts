@@ -38,6 +38,12 @@ const NOTIFY_CHANNEL_ACTIONS = new Set([
   "notify.channel.send",
 ]);
 
+export function requireGrant(granted: string[], capability: string, action: string): void {
+  if (!granted.includes(capability)) {
+    throw new PluginError(403, "PLUGIN_CAPABILITY_DENIED", `插件没有 ${capability} 能力，已拒绝 ${action}`);
+  }
+}
+
 export function actionAllowed(action: string, granted: string[]): boolean {
   if (OPEN_ACTIONS.has(action)) return true;
   if (action.startsWith("net.")) {

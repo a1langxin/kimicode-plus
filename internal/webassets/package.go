@@ -32,8 +32,7 @@ const (
 // EmbeddedHostUIVersion is the version of the four Host UI files compiled into
 // the core. It is independent of the core release version: a core release may
 // ship unchanged UI assets. Update it whenever those embedded files change.
-// 0.2.28 isolates event transport failures and preserves panels across remounts.
-const EmbeddedHostUIVersion = "0.2.29-local.1"
+const EmbeddedHostUIVersion = "0.2.29-local.4"
 
 // MinHostUICoreVersion is the minimum core version the current external Host UI
 // line requires: hot-update bundles built from 0.2.23 assets depend on the

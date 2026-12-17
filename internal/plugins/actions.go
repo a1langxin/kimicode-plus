@@ -225,6 +225,16 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 		return nil, err
 	}
 	switch {
+	case action == "agents.pool.set" && !grants.Has(CapModelsWrite):
+		input, err := decodeObject(payload)
+		if err != nil {
+			return nil, err
+		}
+		_, fixed := input["fixedEfforts"]
+		_, migrate := input["migrateLegacy"]
+		if fixed || migrate {
+			return nil, capabilityDenied(action, CapModelsWrite)
+		}
 	case action == "attachments.stage":
 		return m.stageAttachments(ctx, id, token, payload)
 	case action == "attachments.release":
@@ -353,18 +363,8 @@ func (m *Manager) runAction(ctx context.Context, id, token, action string, param
 	// can stop exactly the work it started. The owner travels as a reserved
 	// field the planner strips; the plugin cannot set it, because this rewrites
 	// whatever it sent.
-	if strings.HasPrefix(action, "planner.") && action != "planner.threads" && action != "planner.models" {
-		input, err := decodeObject(payload)
-		if err != nil {
-			return nil, err
-		}
-		delete(input, "pluginOwner")
-		input["pluginOwner"] = id
-		if nativePayload, err = json.Marshal(input); err != nil {
-			return nil, err
-		}
-	}
-	if strings.HasPrefix(action, "schedule.") {
+	plannerOwned := strings.HasPrefix(action, "planner.") && action != "planner.threads" && action != "planner.models"
+	if plannerOwned || strings.HasPrefix(action, "schedule.") {
 		input, err := decodeObject(payload)
 		if err != nil {
 			return nil, err

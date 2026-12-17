@@ -119,7 +119,13 @@ func migrate(db *sql.DB) error {
 	if err := storage.Migrate(db, "plugins", migrations); err != nil {
 		return fmt.Errorf("plugins migrations: %w", err)
 	}
-	return nil
+	return storage.Migrate(db, "plugin_local_sources", []string{
+		`CREATE TABLE plugin_local_sources (
+			plugin_id TEXT PRIMARY KEY REFERENCES plugin_installs(id) ON DELETE CASCADE,
+			root TEXT NOT NULL,
+			reviewed INTEGER NOT NULL
+		)`,
+	})
 }
 
 func loadRecords(ctx context.Context, db *sql.DB) ([]record, error) {
@@ -149,7 +155,11 @@ func loadRecords(ctx context.Context, db *sql.DB) ([]record, error) {
 	return out, rows.Err()
 }
 
-func saveRecord(ctx context.Context, db *sql.DB, item record) error {
+type recordWriter interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func saveRecord(ctx context.Context, db recordWriter, item record) error {
 	capabilities, err := json.Marshal(item.capabilities)
 	if err != nil {
 		return err
@@ -192,35 +202,6 @@ func updateOfficialManifestIfUnchanged(ctx context.Context, db *sql.DB, id, vers
 		return false, nil
 	}
 	return rows > 0, nil
-}
-
-func saveRecordTx(ctx context.Context, tx *sql.Tx, item record) error {
-	capabilities, err := json.Marshal(item.capabilities)
-	if err != nil {
-		return err
-	}
-	desired, tombstone := 0, 0
-	if item.desired {
-		desired = 1
-	}
-	if item.tombstone {
-		tombstone = 1
-	}
-	officialManifest := item.officialManifest
-	if officialManifest == nil {
-		officialManifest = []byte{}
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO plugin_installs(id,name,version,manifest,capabilities,source,install_digest,official_manifest,desired,state,error,tombstone,installed_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET name=excluded.name,version=excluded.version,manifest=excluded.manifest,capabilities=excluded.capabilities,
-			source=excluded.source,install_digest=excluded.install_digest,official_manifest=excluded.official_manifest,desired=excluded.desired,state=excluded.state,error=excluded.error,tombstone=excluded.tombstone,
-			installed_at=excluded.installed_at,updated_at=excluded.updated_at`,
-		item.id, item.name, item.version, item.manifest, string(capabilities), item.source, item.installDigest, officialManifest, desired, item.state, item.err, tombstone,
-		storage.SortableTime(item.installedAt), storage.SortableTime(item.updatedAt))
-	if err != nil {
-		return fmt.Errorf("save plugin install: %w", err)
-	}
-	return nil
 }
 
 func deleteRecord(ctx context.Context, db *sql.DB, id string) error {
