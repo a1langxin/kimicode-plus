@@ -1,5 +1,9 @@
 # KimiCode+ 修改版｜按模型指定子代理的思考强度
 
+> **配套插件：[Kimi++ 增强插件 · 查看七款插件](https://github.com/a1langxin/KimiPlus-Plugins#readme) · [安装教程](https://github.com/a1langxin/KimiPlus-Plugins#安装与启用)**
+>
+> 子代理模型池已内置。想给模型设置图片输入和可选思考档位，可以搭配「模型管理」。同一仓库还提供技能、MCP、Git、钩子、秘塔联网和聊天图片预览，按需安装即可。
+
 基于 [wssz527/kimicode-plus v0.2.28](https://github.com/wssz527/kimicode-plus/tree/v0.2.28) 的个人 Fork · `0.2.28+local.7` · Windows x64
 
 **这次我最得意的改动，是让子代理按各自模型的思考强度并行工作。** 我把主对话设成 Xhigh，同时派出两个后台子代理。两项任务都完成了，Kimi Code 的任务记录里能看到各自的档位：
