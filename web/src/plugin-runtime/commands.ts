@@ -79,6 +79,7 @@ export function createCommands(options: Pick<RuntimeOptions, "commandHost">, lif
         return page?.items ?? [];
       },
       async invoke(name: string, args?: unknown) {
+        if (!isInstanceLive(instance)) throw new PluginError(409, "PLUGIN_DISABLED", "插件已停用");
         if (options.commandHost) return options.commandHost.invoke(pluginId, name, args ?? null, token);
         // The core decides who owns the command, whether that owner is running
         // and whether this caller may reach it. Only then is a body looked up,
@@ -141,10 +142,13 @@ export function createCommands(options: Pick<RuntimeOptions, "commandHost">, lif
       const tasks: Promise<unknown>[] = [];
       for (const name of commandNames) {
         if (!isCurrent()) break;
-        placeholderScope.add(() => {
-          if (shouldRelease()) void options.commandHost?.unregister(id, name, resolvedToken).catch(() => {});
-        });
-        tasks.push(Promise.resolve(options.commandHost!.register(id, name, resolvedToken)));
+        tasks.push(Promise.resolve(options.commandHost!.register(id, name, resolvedToken)).then(() => {
+          placeholderScope.add(() => {
+            if (!shouldRelease()) return;
+            if (currentGeneration.has(id) && currentGeneration.get(id) !== state.generation) return;
+            void options.commandHost!.unregister(id, name, resolvedToken).catch(error => report(error, resolvedToken));
+          });
+        }));
       }
       return Promise.all(tasks).then(() => undefined);
     };

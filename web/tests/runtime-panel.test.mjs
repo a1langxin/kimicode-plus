@@ -25,6 +25,18 @@ test('生产宿主运行时挂载、交互、主题、停用和同标识更新',
   const scenario = readFileSync(new URL('./runtime-panel.mjs', import.meta.url), 'utf8')
   const restore = readFileSync(new URL('./plugin-restore.mjs', import.meta.url), 'utf8')
   const local = readFileSync(new URL('./plugin-local-update.mjs', import.meta.url), 'utf8')
+  const reselect = readFileSync(new URL('./plugin-tab-reselect.mjs', import.meta.url), 'utf8')
+  const renderer = mode => build({
+    root: fileURLToPath(new URL('../', import.meta.url)),
+    configFile: fileURLToPath(new URL('../vite.renderer.config.ts', import.meta.url)),
+    mode,
+    logLevel: 'error',
+    build: {write: false},
+  })
+  const [native, provider] = await Promise.all([renderer('production'), renderer('provider-form')])
+  const rendererChunks = [native, provider].map(result => result.output.find(file => file.type === 'chunk'))
+  assert.deepEqual(rendererChunks.map(file => file?.fileName), ['renderer.js', 'provider_enhance.js'])
   await runPanel(t, 'plugin-runtime', entry.code,
-    `document.head.append(Object.assign(document.createElement('style'), {textContent: ${styles}}))\n${scenario}\n${restore}\n${local}`)
+    `document.head.append(Object.assign(document.createElement('style'), {textContent: ${styles}}))\n${scenario}\n${restore}\n${local}\n${reselect}`,
+    [['/native-renderer.mjs', `${rendererChunks.map(file => file.code).join('\n')}\nexport {installNativeRenderer}`]])
 })

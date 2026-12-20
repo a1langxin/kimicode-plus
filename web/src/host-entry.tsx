@@ -14,6 +14,7 @@ import "./styles/theme.css";
 import "./styles/surfaces.css";
 import "./styles/plugin-surfaces.css";
 import "./styles/plugin-local-updates.css";
+import "./styles/plugin-browser-ext.css";
 import { watchHostTheme } from "./plugin-runtime/theme-watch";
 import kitStylesRaw from "./plugin-runtime/ui/kit.css?raw";
 import { defaultTheme } from "./plugin-runtime/runtime";

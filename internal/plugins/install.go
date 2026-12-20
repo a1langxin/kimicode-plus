@@ -4,30 +4,24 @@ import (
 	"archive/zip"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
-	"encoding/json"
+	"enhancedkimi/internal/pluginpackage"
+	"enhancedkimi/internal/redact"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
-
-	"enhancedkimi/internal/redact"
+	"time"
 )
 
 const (
-	// unpackFileLimit and unpackTotalLimit bound a zip before it is extracted. A
-	// plugin is code plus assets, not a data set; anything larger is refused
-	// instead of filling the user's disk.
-	unpackFileLimit  = 4 << 20
-	unpackTotalLimit = 16 << 20
-	unpackEntryLimit = 64
-	// zipLimit bounds the upload itself.
-	zipLimit = 24 << 20
+	unpackFileLimit  = pluginpackage.MaxArchiveFileBytes
+	unpackTotalLimit = pluginpackage.MaxArchiveExtractedBytes
+	zipLimit         = pluginpackage.MaxArchiveBytes
 )
 
 // InstallRequest is what the plugin page sends. Root is a folder or a zip on
@@ -74,7 +68,7 @@ func (m *Manager) Preview(ctx context.Context, root string) (PackagePreview, err
 	if err != nil {
 		return PackagePreview{}, err
 	}
-	defer os.RemoveAll(staging.dir)
+	defer removePluginDir(staging.dir)
 	if err := staging.inspectLocal(); err != nil {
 		return PackagePreview{}, err
 	}
@@ -129,7 +123,7 @@ func (m *Manager) preparePackage(root string) (_ stagedPackage, resultErr error)
 	}
 	defer func() {
 		if resultErr != nil {
-			_ = os.RemoveAll(staging)
+			_ = removePluginDir(staging)
 		}
 	}()
 	abs, err := filepath.Abs(root)
@@ -198,7 +192,7 @@ func (m *Manager) Install(ctx context.Context, request InstallRequest) (Plugin, 
 		}
 		return Plugin{}, err
 	}
-	defer os.RemoveAll(pkg.dir)
+	defer func() { _ = removePluginDir(pkg.dir) }()
 	pkg.digest, err = localDirectoryDigest(pkg.pluginDir())
 	if err != nil || pkg.digest != strings.ToLower(request.PackageDigest) {
 		return Plugin{}, packageChanged()
@@ -225,7 +219,39 @@ func (m *Manager) commitLocalInstall(ctx context.Context, pkg stagedPackage, gra
 	return m.commitLocalInstallLocked(ctx, pkg, grants)
 }
 
-func (m *Manager) commitLocalInstallLocked(ctx context.Context, pkg stagedPackage, grants Grants) (entry, string, error) {
+// prepareFreshInstall runs under installMu before replacing a tombstone.
+// Recovery treats a staged blob directory next to a live install as an
+// interrupted uninstall. Never let an older deletion reappear under a new
+// install with the same ID. A retained (non-staged) data directory is untouched.
+func (m *Manager) prepareFreshInstall(ctx context.Context, id, source, target string) error {
+	var tombstone bool
+	err := m.db.QueryRowContext(ctx, "SELECT tombstone FROM plugin_installs WHERE id=?", id).Scan(&tombstone)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return apiError(http.StatusInternalServerError, "PLUGIN_STATE_UNAVAILABLE", "无法读取插件卸载状态")
+	}
+	if err == nil && !tombstone {
+		return apiError(http.StatusConflict, "PLUGIN_UNINSTALL_PENDING", "插件仍有安装记录，请重启完成恢复后再安装")
+	}
+	if err := removePluginDir(uninstallPendingDir(target)); err != nil {
+		return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", "无法清理上次卸载的插件文件，请解除文件占用后重试")
+	}
+	if err := cleanInterruptedOfficialInstall(target, id); err != nil {
+		return apiError(http.StatusInternalServerError, "PLUGIN_INSTALL_RECOVERY_PENDING", "无法清理中断的插件安装，请解除文件占用后重试："+redact.Text(err.Error()))
+	}
+	if tombstone {
+		if err := clearPendingUpdateFiles(target); err != nil {
+			return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", "无法清理上次卸载遗留的插件更新记录，请稍后重试")
+		}
+	}
+	if m.dataRoot != nil {
+		if err := m.finishPluginBlobDirRemoval(".removing-" + blobScopeDirName(source, id)); err != nil {
+			return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", "无法清理上次卸载的插件文件存储，请解除文件占用后重试")
+		}
+	}
+	return nil
+}
+
+func (m *Manager) commitLocalInstallLocked(ctx context.Context, pkg stagedPackage, grants Grants) (installed entry, host string, installErr error) {
 	if m.safe() {
 		return entry{}, "", apiError(http.StatusConflict, "SAFE_MODE", "安全模式已阻止安装插件")
 	}
@@ -234,12 +260,39 @@ func (m *Manager) commitLocalInstallLocked(ctx context.Context, pkg stagedPackag
 	if err := os.MkdirAll(m.pluginsDir(), 0o700); err != nil {
 		return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_STORAGE_UNAVAILABLE", "无法创建插件目录")
 	}
-	if m.enabled(manifest.ID) {
-		if err := m.disable(ctx, manifest.ID); err != nil {
+	m.mu.Lock()
+	live := m.entries[manifest.ID]
+	var previous entry
+	if live != nil {
+		previous = *live
+	}
+	m.mu.Unlock()
+	if previous.uninstalling || previous.uninstallFailed {
+		return entry{}, "", apiError(http.StatusConflict, "PLUGIN_UNINSTALL_PENDING", "该插件存在未完成的卸载记录，请先重试卸载后再安装")
+	}
+	if live == nil {
+		if err := m.prepareFreshInstall(ctx, manifest.ID, SourceLocal, target); err != nil {
 			return entry{}, "", err
 		}
 	}
-	m.clearPendingUpdateFiles(manifest.ID, target)
+	if previous.pendingUpdate != nil {
+		return entry{}, "", apiError(http.StatusConflict, "PLUGIN_UPDATE_PENDING_ACTIVATION", "插件仍有未完成的更新事务，请先完成确认或重启恢复后再安装")
+	}
+	if err := checkInstallRecovery(target); err != nil {
+		return entry{}, "", err
+	}
+	if previous.state == StateEnabled {
+		defer func() {
+			if installErr != nil {
+				if err := m.resumeFailedLocalInstall(ctx, live, previous); err != nil {
+					installErr = errors.Join(installErr, err)
+				}
+			}
+		}()
+		if err := m.disableInternal(ctx, manifest.ID, StopReasonUpdate); err != nil {
+			return entry{}, "", err
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
@@ -256,29 +309,32 @@ func (m *Manager) commitLocalInstallLocked(ctx context.Context, pkg stagedPackag
 	backup := ""
 	if _, err := os.Lstat(target); err == nil {
 		backup = target + ".previous"
-		if err := os.RemoveAll(backup); err != nil {
-			return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_INSTALL_FAILED", "无法清理上次安装的备份")
-		}
-		if err := os.Rename(target, backup); err != nil {
+		if err := renamePluginDir(target, backup); err != nil {
 			return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_INSTALL_FAILED", "无法替换现有插件文件")
 		}
 	} else if !os.IsNotExist(err) {
 		return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_INSTALL_FAILED", "无法检查现有插件文件")
 	}
-	if err := os.Rename(pkg.pluginDir(), target); err != nil {
+	if err := renamePluginDir(pkg.pluginDir(), target); err != nil {
 		if backup != "" {
-			_ = os.Rename(backup, target)
+			if restoreErr := restoreLocalInstall(target, backup); restoreErr != nil {
+				return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_INSTALL_FAILED", "无法写入插件文件，且未能恢复旧版本："+redact.Text(restoreErr.Error()))
+			}
 		}
 		return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_INSTALL_FAILED", "无法写入插件文件")
 	}
 	digest, err := localDirectoryDigest(target)
 	if err != nil {
-		restoreLocalInstall(target, backup)
+		if restoreErr := restoreLocalInstall(target, backup); restoreErr != nil {
+			return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_INSTALL_FAILED", "无法校验安装后的插件文件，且未能恢复旧版本："+redact.Text(restoreErr.Error()))
+		}
 		return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_INSTALL_FAILED", "无法校验安装后的插件文件")
 	}
 
 	if digest != pkg.digest {
-		restoreLocalInstall(target, backup)
+		if restoreErr := restoreLocalInstall(target, backup); restoreErr != nil {
+			return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_INSTALL_FAILED", "插件包在预览后发生了变化，且未能恢复旧版本："+redact.Text(restoreErr.Error()))
+		}
 		return entry{}, "", packageChanged()
 	}
 
@@ -293,12 +349,13 @@ func (m *Manager) commitLocalInstallLocked(ctx context.Context, pkg stagedPackag
 		state: StateDisabled, installedAt: now, updatedAt: now,
 	}
 	if err := m.saveLocalInstall(ctx, stored, pkg.localRoot); err != nil {
-		restoreLocalInstall(target, backup)
+		if restoreErr := restoreLocalInstall(target, backup); restoreErr != nil {
+			return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_INSTALL_FAILED", "无法保存插件安装状态，且未能恢复旧版本："+redact.Text(restoreErr.Error()))
+		}
 		return entry{}, "", apiError(http.StatusInternalServerError, "PLUGIN_STATE_UNAVAILABLE", "无法保存插件安装状态")
 	}
-	_ = os.RemoveAll(uninstallPendingDir(target))
 	if backup != "" {
-		if err := os.RemoveAll(backup); err != nil {
+		if err := removePluginDir(backup); err != nil {
 			_ = recordActivity(ctx, m.db, manifest.ID, ActivityError, "旧插件备份未能清理："+redact.Text(err.Error()), now)
 		}
 	}
@@ -311,11 +368,40 @@ func (m *Manager) commitLocalInstallLocked(ctx context.Context, pkg stagedPackag
 	return item, m.host, nil
 }
 
-func restoreLocalInstall(target, backup string) {
-	_ = os.RemoveAll(target)
-	if backup != "" {
-		_ = os.Rename(backup, target)
+func checkInstallRecovery(target string) error {
+	for _, path := range []string{updateTxPath(target), target + ".previous"} {
+		if _, err := os.Lstat(path); err == nil {
+			return apiError(http.StatusConflict, "PLUGIN_INSTALL_RECOVERY_PENDING", "检测到待恢复的插件文件，请重启完成恢复后重试")
+		} else if !os.IsNotExist(err) {
+			return apiError(http.StatusInternalServerError, "PLUGIN_INSTALL_FAILED", "无法检查待恢复的插件文件")
+		}
 	}
+	return nil
+}
+
+func (m *Manager) resumeFailedLocalInstall(ctx context.Context, live *entry, previous entry) error {
+	if m.safe() || !m.privilegeIntact(previous) {
+		return nil
+	}
+	m.mu.Lock()
+	unchanged := m.entries[previous.manifest.ID] == live && !m.closed && live.state == StateDisabled
+	m.mu.Unlock()
+	if !unchanged {
+		return nil
+	}
+	restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if _, err := m.enable(restoreCtx, previous.manifest.ID, previous.forced); err != nil {
+		return fmt.Errorf("重新启用原插件失败：%w", err)
+	}
+	return nil
+}
+
+func restoreLocalInstall(target, backup string) error {
+	if backup != "" {
+		return replacePluginDirWithBackup(target, backup)
+	}
+	return removePluginDir(target)
 }
 
 func sortStrings(list []string) {
@@ -397,581 +483,50 @@ func copyFile(source, target string) error {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	return writeStagedFile(target, io.LimitReader(in, unpackFileLimit+1))
+}
+
+func writeStagedFile(target string, in io.Reader) error {
+	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
 	}
-	if _, err = io.Copy(out, io.LimitReader(in, unpackFileLimit)); err != nil {
-		out.Close()
-		return err
+	n, err := io.Copy(out, in)
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
 	}
-	return out.Close()
+	if n > unpackFileLimit {
+		return fmt.Errorf("文件超过 %d 字节", unpackFileLimit)
+	}
+	return err
 }
 
-// extractZip unpacks a plugin zip with the usual archive defences: no absolute
-// paths, no parent traversal, no symlink entries, bounded sizes.
 func extractZip(source, target string) error {
-	reader, err := zip.OpenReader(source)
+	file, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Size() > zipLimit {
+		return fmt.Errorf("zip 超过 %d 字节", zipLimit)
+	}
+	reader, err := zip.NewReader(file, info.Size())
 	if err != nil {
 		return errors.New("无法读取 zip：文件损坏或不是 zip 格式")
 	}
-	defer reader.Close()
-	if len(reader.File) > unpackEntryLimit {
-		return fmt.Errorf("zip 含 %d 个条目，上限 %d", len(reader.File), unpackEntryLimit)
-	}
-	if err = os.MkdirAll(target, 0o700); err != nil {
-		return err
-	}
-	var total int64
-	for _, file := range reader.File {
-		name := strings.ReplaceAll(file.Name, "\\", "/")
-		cleaned := path.Clean(name)
-		if cleaned == "." || strings.HasPrefix(cleaned, "..") || path.IsAbs(cleaned) || strings.Contains(cleaned, "..") {
-			return fmt.Errorf("zip 条目路径越界：%s", file.Name)
-		}
-		if file.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("zip 不能包含符号链接：%s", file.Name)
-		}
-		destination := filepath.Join(target, filepath.FromSlash(cleaned))
-		if file.FileInfo().IsDir() {
-			if err = os.MkdirAll(destination, 0o700); err != nil {
-				return err
-			}
-			continue
-		}
-		if file.UncompressedSize64 > unpackFileLimit {
-			return fmt.Errorf("文件 %s 超过 %d 字节", cleaned, unpackFileLimit)
-		}
-		total += int64(file.UncompressedSize64)
-		if total > unpackTotalLimit {
-			return fmt.Errorf("zip 解压后超过 %d 字节", unpackTotalLimit)
-		}
-		if err = os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
-			return err
-		}
-		if err = writeZipEntry(file, destination); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func writeZipEntry(file *zip.File, target string) error {
-	source, err := file.Open()
-	if err != nil {
-		return err
-	}
-	defer source.Close()
-	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err = io.Copy(out, io.LimitReader(source, unpackFileLimit)); err != nil {
-		out.Close()
-		return err
-	}
-	return out.Close()
-}
-
-// ReleaseBundled installs or upgrades the plugins embedded in the binary. Three
-// rules make it safe to run on every start:
-//
-//   - a tombstone wins: a bundled plugin the user uninstalled is never released;
-//   - a newer embedded version replaces an older bundled install, keeping the
-//     granted capabilities and the private storage, and restoring the old files
-//     if the replacement fails;
-//   - an existing install at the same or a newer version is left alone, so a
-//     user's edits are not overwritten on every launch.
-func (m *Manager) ReleaseBundled(ctx context.Context, bundled map[string]map[string][]byte) error {
-	if m.pluginsDir() == "" {
-		return nil
-	}
-	m.installMu.Lock()
-	defer m.installMu.Unlock()
-	tombstones, err := m.tombstones(ctx)
-	if err != nil {
-		return err
-	}
-	if err = os.MkdirAll(m.pluginsDir(), 0o700); err != nil {
-		return err
-	}
-	for id, files := range bundled {
-		target := filepath.Join(m.pluginsDir(), id)
-		if tombstones[id] {
-			_ = os.RemoveAll(uninstallPendingDir(target))
-			continue
-		}
-		m.mu.Lock()
-		existingEntry := m.entries[id]
-		local := existingEntry != nil && existingEntry.source == SourceLocal
-		pendingUninstall := existingEntry != nil && existingEntry.uninstallFailed
-		// A faulted, corrupt or mid-activation install keeps whatever the update
-		// transaction left on disk. Rewriting it here would delete a rollback
-		// backup or re-enable a version the renderer just failed to activate.
-		faulted := existingEntry != nil && (existingEntry.state == StateFaulted || existingEntry.state == StateCorrupt || existingEntry.pendingUpdate != nil)
-		txInterrupted := false
-		if _, txErr := os.Lstat(updateTxPath(target)); txErr == nil {
-			txInterrupted = true
-		}
-		m.mu.Unlock()
-		if pendingUninstall {
-			continue
-		}
-		if faulted || txInterrupted {
-			continue
-		}
-		manifest, err := bundledManifest(id, files)
+	return pluginpackage.WalkZip(reader, func(name string, r io.Reader) error {
+		relative, err := filepath.Localize(name)
 		if err != nil {
 			return err
 		}
-		targetExists := false
-		if _, statErr := os.Stat(target); statErr == nil {
-			targetExists = true
-		} else if !os.IsNotExist(statErr) {
-			return fmt.Errorf("inspect bundled plugin %s: %w", id, statErr)
-		}
-		if targetExists {
-			existing, versionErr := readInstalledVersion(target)
-			if versionErr != nil {
-				if local {
-					continue
-				}
-				// A directory the core cannot read is the user's to inspect, not
-				// ours to overwrite: it is marked corrupt and left in place.
-				if err = m.adopt(ctx, id, target, SourceBundled); err != nil {
-					return err
-				}
-				continue
-			}
-			if !newerVersion(manifest.Version, existing) {
-				if existingEntry != nil && (local || existingEntry.manifest.Version == existing) {
-					continue
-				}
-				digest := m.matchBundledBuild(manifest, ContentDigest(files), target)
-				if err = m.adoptWithDigest(ctx, id, target, SourceBundled, digest, true); err != nil {
-					return err
-				}
-				continue
-			}
-			if err = m.upgradeBundled(ctx, id, target, manifest, files); err != nil {
-				// The upgrade already restored the previous files; the old version
-				// keeps running and the failure is reported, not propagated as a
-				// reason to abandon every other plugin.
-				_ = m.markUpgradeFailure(ctx, id, err)
-			}
-			continue
-		}
-		if err = writeBundle(target, files); err != nil {
-			_ = os.RemoveAll(target)
-			return fmt.Errorf("release bundled plugin %s: %w", id, err)
-		}
-		if err = m.adoptWithDigest(ctx, id, target, SourceBundled, ContentDigest(files), true); err != nil {
-			_ = os.RemoveAll(target)
+		dst := filepath.Join(target, relative)
+		if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
 			return err
 		}
-	}
-	return nil
-}
-
-func bundledManifest(id string, files map[string][]byte) (Manifest, error) {
-	data, ok := files["plugin.json"]
-	if !ok {
-		return Manifest{}, fmt.Errorf("bundled plugin %s has no plugin.json", id)
-	}
-	manifest, err := ParseManifest(data)
-	if err != nil {
-		return Manifest{}, fmt.Errorf("bundled plugin %s: %w", id, err)
-	}
-	return manifest, nil
-}
-
-// readInstalledVersion reports the version a directory currently holds. A missing
-// manifest is reported as an error so the caller falls through to a fresh write.
-func readInstalledVersion(dir string) (string, error) {
-	data, err := os.ReadFile(filepath.Join(dir, "plugin.json"))
-	if err != nil {
-		return "", err
-	}
-	var header struct {
-		Version string `json:"version"`
-	}
-	if err := json.Unmarshal(data, &header); err != nil || header.Version == "" {
-		return "", errors.New("installed manifest is unreadable")
-	}
-	return header.Version, nil
-}
-
-// newerVersion reports whether candidate is strictly newer than current. The
-// comparison is numeric per component, so 1.0.10 is newer than 1.0.9.
-func newerVersion(candidate, current string) bool {
-	left := strings.Split(candidate, ".")
-	right := strings.Split(current, ".")
-	for index := 0; index < len(left) || index < len(right); index++ {
-		var a, b int
-		if index < len(left) {
-			a, _ = strconv.Atoi(left[index])
-		}
-		if index < len(right) {
-			b, _ = strconv.Atoi(right[index])
-		}
-		if a != b {
-			return a > b
-		}
-	}
-	return false
-}
-
-// upgradeBundled swaps in a new bundled version while preserving the grant and
-// the storage. Files are staged next to the target and swapped by rename, so a
-// failure leaves the previous version intact.
-func (m *Manager) upgradeBundled(ctx context.Context, id, target string, manifest Manifest, files map[string][]byte) error {
-	staging := target + ".upgrade"
-	previous := target + ".previous"
-	_ = os.RemoveAll(staging)
-	_ = os.RemoveAll(previous)
-	if err := writeBundle(staging, files); err != nil {
-		_ = os.RemoveAll(staging)
-		return err
-	}
-	if err := manifest.ValidateFiles(staging); err != nil {
-		_ = os.RemoveAll(staging)
-		return err
-	}
-	m.mu.Lock()
-	live := m.entries[id]
-	wasLive := live != nil && live.state == StateEnabled
-	// The enable decision is what has to survive the swap. A running plugin is
-	// always a desired one, but a desired plugin that was blocked by a transient
-	// failure must come back too, so both are read before anything is stopped.
-	wanted := live != nil && live.enabled
-	m.mu.Unlock()
-	if wasLive {
-		if err := m.disable(ctx, id); err != nil {
-			_ = os.RemoveAll(staging)
-			return err
-		}
-	}
-	if err := os.Rename(target, previous); err != nil {
-		_ = os.RemoveAll(staging)
-		return err
-	}
-	if err := os.Rename(staging, target); err != nil {
-		_ = os.Rename(previous, target)
-		_ = os.RemoveAll(staging)
-		return err
-	}
-	if err := m.adoptWithDigest(ctx, id, target, SourceBundled, ContentDigest(files), false); err != nil {
-		restoreLocalInstall(target, previous)
-		if wanted {
-			_, _ = m.enable(ctx, id, true)
-		}
-		return err
-	}
-	_ = os.RemoveAll(previous)
-	_ = recordActivity(ctx, m.db, id, ActivityUpgrade, "预装插件已升级到 "+manifest.Version, m.now())
-	if wanted {
-		// The upgrade replaced the files, not the user's decision. Grants were
-		// carried over by adopt, so the plugin goes back to the state it had.
-		if _, err := m.enable(ctx, id, true); err != nil {
-			_ = m.markUpgradeFailure(ctx, id, err)
-		}
-	}
-	return nil
-}
-
-func (m *Manager) markUpgradeFailure(ctx context.Context, id string, err error) error {
-	message := "预装插件升级失败，保持原版本：" + redact.Text(err.Error())
-	m.mu.Lock()
-	if item := m.entries[id]; item != nil {
-		item.errText = message
-		item.updated = m.now()
-	}
-	m.mu.Unlock()
-	return recordActivity(ctx, m.db, id, ActivityError, message, m.now())
-}
-
-// RestoreBundled clears the tombstone of a plugin the user uninstalled and
-// releases the embedded copy again. It is the explicit path behind "恢复预装插件".
-func (m *Manager) RestoreBundled(ctx context.Context, id string, files map[string][]byte) (Plugin, error) {
-	if m.pluginsDir() == "" {
-		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_STORAGE_UNAVAILABLE", "没有可用的数据目录")
-	}
-	m.installMu.Lock()
-	defer m.installMu.Unlock()
-	manifest, err := bundledManifest(id, files)
-	if err != nil {
-		return Plugin{}, apiError(http.StatusNotFound, "PLUGIN_NOT_BUNDLED", "没有这个预装插件")
-	}
-	if _, live := m.Get(manifest.ID); live {
-		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_ALREADY_INSTALLED", "插件已经安装")
-	}
-	target := filepath.Join(m.pluginsDir(), id)
-	if err := os.RemoveAll(target); err != nil {
-		return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_RESTORE_FAILED", "无法清理旧文件")
-	}
-	if err := writeBundle(target, files); err != nil {
-		_ = os.RemoveAll(target)
-		return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_RESTORE_FAILED", "无法写入预装插件文件")
-	}
-	if err := manifest.ValidateFiles(target); err != nil {
-		_ = os.RemoveAll(target)
-		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_FILES_INVALID", redact.Text(err.Error()))
-	}
-	if err := m.adoptWithDigest(ctx, id, target, SourceBundled, ContentDigest(files), false); err != nil {
-		_ = os.RemoveAll(target)
-		return Plugin{}, err
-	}
-	_ = os.RemoveAll(uninstallPendingDir(target))
-	_ = recordActivity(ctx, m.db, id, ActivityRestore, "已恢复预装插件", m.now())
-	return m.Get2(id), nil
-}
-
-// adopt records a plugin directory the core found on disk. A file that fails
-// validation is kept and marked corrupt rather than deleted, because deleting a
-// user's files to tidy a scan is not the core's decision to make.
-func (m *Manager) adopt(ctx context.Context, id, dir, source string) error {
-	return m.adoptWithDigest(ctx, id, dir, source, "", false)
-}
-
-func (m *Manager) adoptWithDigest(ctx context.Context, id, dir, source, trustedDigest string, autoEnable bool) error {
-	data, err := os.ReadFile(filepath.Join(dir, "plugin.json"))
-	if err != nil {
-		return m.markCorrupt(ctx, id, dir, source, "插件目录缺少 plugin.json")
-	}
-	manifest, err := ParseManifest(data)
-	if err != nil {
-		return m.markCorrupt(ctx, id, dir, source, err.Error())
-	}
-	if manifest.ID != id {
-		return m.markCorrupt(ctx, id, dir, source, "目录名与清单 id 不一致")
-	}
-	if err = manifest.ValidateFiles(dir); err != nil {
-		return m.markCorrupt(ctx, id, dir, source, err.Error())
-	}
-	// The persisted install is the authority on what the user granted and asked
-	// for. Rebuilding either from the manifest would re-widen a grant the user
-	// narrowed and drop an enable decision every time a bundled copy is released.
-	persisted, persistedErr := m.persistedInstall(ctx, id)
-	if persistedErr != nil {
-		return persistedErr
-	}
-	grants, err := ParseCapabilities(manifest.Capabilities)
-	if err != nil {
-		return m.markCorrupt(ctx, id, dir, source, err.Error())
-	}
-	desired := false
-	state := StateDisabled
-	var blockedReason string
-	if autoEnable && persisted == nil && trustedDigest != "" && m.officialCatalogEntry(id).DefaultInstalled &&
-		contains(m.officialCandidates(manifest, source), trustedDigest) && digestMatches(dir, trustedDigest, nil) {
-		if m.safe() {
-			state, blockedReason = StateBlocked, "安全模式已阻止插件启动。"
-		} else if code, reason := m.checkEnableGates(ctx, id); code != "" {
-			state, blockedReason = StateBlocked, reason
-		} else {
-			desired = true
-		}
-	}
-	installDigest := trustedDigest
-	var officialManifest []byte
-	if persisted != nil {
-		if source == SourceLocal && persisted.source == source {
-			installDigest = persisted.installDigest
-		} else if source == SourceBundled && persisted.source == SourceBundled && persisted.version == manifest.Version {
-			if len(persisted.officialManifest) > 0 {
-				installDigest = persisted.installDigest
-				officialManifest = persisted.officialManifest
-			} else if installDigest == "" {
-				installDigest = persisted.installDigest
-			}
-		}
-		if stored, storedErr := ParseCapabilities(persisted.capabilities); storedErr == nil {
-			grants = stored
-		}
-		desired = persisted.desired
-	}
-
-	m.mu.Lock()
-	existing := m.entries[id]
-	if existing != nil && existing.state == StateEnabled {
-		// A rescan must not disturb a running plugin.
-		m.mu.Unlock()
-		return nil
-	}
-	now := m.now()
-	item := &entry{
-		manifest: manifest, grants: grants, declared: manifest.CapabilityNames(),
-		source: source, dir: dir, installDigest: installDigest, officialManifest: officialManifest,
-		state: state, errText: blockedReason, enabled: desired,
-		forced:  desired && !m.compatible(manifest),
-		updated: now, installed: now,
-	}
-	if existing != nil {
-		item.installed = existing.installed
-		if existing.state != StateDisabled {
-			item.state = existing.state
-			item.errText = existing.errText
-		}
-		// A faulted or corrupt entry must never come back enabled from a rescan,
-		// and a pending update transaction still owns its rollback backup: keep
-		// both, or the next launch re-enables the version that just failed.
-		if existing.pendingUpdate != nil {
-			item.pendingUpdate = existing.pendingUpdate
-		}
-		if existing.state == StateFaulted || existing.state == StateCorrupt {
-			desired = false
-			item.state = existing.state
-			item.errText = existing.errText
-			item.enabled = false
-			item.forced = false
-		}
-	}
-	// A plugin the user enabled goes back to running after a rescan, because that
-	// is what the persisted record says and nothing about the rescan changed it.
-	if desired && item.state != StateFaulted && item.state != StateCorrupt {
-		if m.safe() {
-			item.state, item.errText = StateBlocked, "安全模式已阻止插件启动。"
-			item.enabled, item.forced = false, false
-		} else {
-			item.state = StateEnabled
-			item.errText = ""
-		}
-	}
-
-	stored := record{
-		id: manifest.ID, name: manifest.Name, version: manifest.Version,
-		manifest: data, capabilities: grants.Names(), source: source, installDigest: installDigest,
-		officialManifest: officialManifest,
-		desired:          item.state == StateEnabled, state: item.state, err: item.errText,
-		installedAt: item.installed, updatedAt: now,
-	}
-	if item.pendingUpdate != nil && existing != nil && existing.pendingUpdate != nil {
-		// The persisted record must not advertise an enable intent while an update
-		// transaction is still deciding whether the new version or the old one
-		// wins, or a restart would rebuild the entry as enabled and discard the
-		// backup the transaction is protecting.
-		stored.desired = false
-	}
-	if err := saveRecord(ctx, m.db, stored); err != nil {
-		m.mu.Unlock()
-		return err
-	}
-	item.revision = m.nextRevisionLocked()
-	if item.state == StateEnabled {
-		m.registerDeclarativeCommandsLocked(item)
-	}
-	m.entries[id] = item
-	if !contains(m.order, id) {
-		m.order = append(m.order, id)
-		sortStrings(m.order)
-	}
-	m.mu.Unlock()
-	return nil
-}
-
-// persistedInstall reads the record for one plugin. A missing record is not an
-// error: it is what a first release of a bundled plugin looks like.
-func (m *Manager) persistedInstall(ctx context.Context, id string) (*record, error) {
-	records, err := loadRecords(ctx, m.db)
-	if err != nil {
-		return nil, apiError(http.StatusInternalServerError, "PLUGIN_STATE_UNAVAILABLE", "无法读取插件记录")
-	}
-	for index := range records {
-		if records[index].id == id && !records[index].tombstone {
-			return &records[index], nil
-		}
-	}
-	return nil, nil
-}
-
-func (m *Manager) markCorrupt(ctx context.Context, id, dir, source, reason string) error {
-	message := redact.Text(reason)
-	// A corrupt directory is a file problem, not a permission decision. The
-	// stored grant and the enable intent are carried over so fixing the files
-	// restores what the user had agreed to, instead of silently widening it to
-	// the manifest declaration on the next successful adopt.
-	persisted, persistedErr := m.persistedInstall(ctx, id)
-	desired := false
-	capabilities := []string{}
-	var grants Grants
-	var installDigest string
-	var officialManifest []byte
-	if persistedErr == nil && persisted != nil && persisted.source == source {
-		installDigest = persisted.installDigest
-		desired = persisted.desired
-		capabilities = persisted.capabilities
-		// The signed official manifest is version-agnostic evidence about the
-		// install channel; a corrupt directory says nothing against it, and
-		// dropping it here would permanently demote an official plugin to
-		// unprivileged after one unreadable file.
-		officialManifest = persisted.officialManifest
-		if parsed, parseErr := ParseCapabilities(persisted.capabilities); parseErr == nil {
-			grants = parsed
-		}
-	}
-	if grants.fixed == nil {
-		grants = Grants{fixed: make(map[string]bool)}
-	}
-	m.mu.Lock()
-	now := m.now()
-	item := m.entries[id]
-	if item == nil {
-		item = &entry{manifest: Manifest{ID: id, Name: id}, dir: dir, installed: now}
-		m.entries[id] = item
-		if !contains(m.order, id) {
-			m.order = append(m.order, id)
-			sortStrings(m.order)
-		}
-	}
-	item.grants = grants
-	item.installDigest = installDigest
-	item.officialManifest = officialManifest
-	item.state = StateCorrupt
-	item.enabled = desired
-	item.errText = message
-	item.source = source
-	item.updated = now
-	delete(m.tokens, id)
-	m.mu.Unlock()
-	_ = saveRecord(ctx, m.db, record{
-		id: id, name: id, version: "0.0.0", manifest: mustJSON(map[string]any{"id": id}), capabilities: capabilities,
-		source: source, installDigest: installDigest, officialManifest: officialManifest,
-		desired: desired, state: StateCorrupt, err: message, installedAt: now, updatedAt: now,
+		return writeStagedFile(dst, r)
 	})
-	_ = recordActivity(ctx, m.db, id, ActivityCorrupt, "插件异常已停用："+message, now)
-	return nil
-}
-
-func writeBundle(target string, files map[string][]byte) error {
-	for name, data := range files {
-		cleaned := path.Clean(strings.ReplaceAll(name, "\\", "/"))
-		if strings.HasPrefix(cleaned, "..") || path.IsAbs(cleaned) {
-			return fmt.Errorf("bundle entry escapes plugin directory: %s", name)
-		}
-		destination := filepath.Join(target, filepath.FromSlash(cleaned))
-		if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
-			return err
-		}
-		if err := os.WriteFile(destination, data, 0o600); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (m *Manager) tombstones(ctx context.Context) (map[string]bool, error) {
-	rows, err := m.db.QueryContext(ctx, `SELECT id FROM plugin_installs WHERE tombstone=1`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[string]bool{}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out[id] = true
-	}
-	return out, rows.Err()
 }

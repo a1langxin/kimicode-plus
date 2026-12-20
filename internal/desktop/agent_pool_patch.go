@@ -272,7 +272,7 @@ func buildAgentPoolPatch(request agentPoolSetRequest, currentSecondary json.RawM
 		}
 		expectedDefault = resolveSecondaryDefaultModel(request, targetEntries, currentDefault)
 		models := orderedJSONObject(targetEntries)
-		secondaryPatch := buildOrderedSecondary(currentSecondary, preservedKeyOrder(currentSecondary, preservedSet), models, marshalJSONValue(expectedDefault))
+		secondaryPatch := buildOrderedSecondary(preservedKeyOrder(currentSecondary, preservedSet), models, marshalJSONValue(expectedDefault))
 		patch["secondary_model"] = secondaryPatch
 		expectedEntries = targetEntries
 		needsReset = needsSecondaryModelReset(currentEntries, targetEntries)
@@ -320,30 +320,30 @@ type preservedField struct {
 	Value json.RawMessage
 }
 
-func buildOrderedSecondary(current json.RawMessage, preserved []preservedField, models json.RawMessage, defaultModel json.RawMessage) json.RawMessage {
+func buildOrderedSecondary(preserved []preservedField, models json.RawMessage, defaultModel json.RawMessage) json.RawMessage {
 	var out bytes.Buffer
 	out.WriteByte('{')
 	comma := false
-	write := func(key string, value json.RawMessage) {
-		if comma {
-			out.WriteByte(',')
-		}
-		comma = true
-		encoded, _ := json.Marshal(key)
-		out.Write(encoded)
-		out.WriteByte(':')
-		out.Write(value)
-	}
 	for _, field := range preserved {
 		if field.Key == "models" || field.Key == "default_model" || field.Key == "defaultModel" || field.Key == "model" {
 			continue
 		}
-		write(field.Key, field.Value)
+		writeRawJSONField(&out, &comma, field.Key, field.Value)
 	}
-	write("models", models)
-	write("default_model", defaultModel)
+	writeRawJSONField(&out, &comma, "models", models)
+	writeRawJSONField(&out, &comma, "default_model", defaultModel)
 	out.WriteByte('}')
 	return json.RawMessage(out.Bytes())
+}
+
+func writeRawJSONField(out *bytes.Buffer, comma *bool, key string, value json.RawMessage) {
+	if *comma {
+		out.WriteByte(',')
+	}
+	*comma = true
+	out.Write(marshalJSONValue(key))
+	out.WriteByte(':')
+	out.Write(value)
 }
 
 func marshalJSONValue(value any) json.RawMessage {
@@ -357,20 +357,15 @@ func marshalJSONValue(value any) json.RawMessage {
 func orderedJSONObject(entries []agentPoolEntry) json.RawMessage {
 	var out bytes.Buffer
 	out.WriteByte('{')
-	for index, entry := range entries {
-		if index > 0 {
-			out.WriteByte(',')
-		}
-		encodedKey, _ := json.Marshal(entry.Key)
-		out.Write(encodedKey)
-		out.WriteByte(':')
+	comma := false
+	for _, entry := range entries {
 		desc := entry.Desc
 		if desc == "" {
 			// The official config stores one entry per pool model; reuse the key as
 			// the value when the client sent no description so the write stays lossless.
 			desc = entry.Key
 		}
-		out.Write(marshalJSONValue(desc))
+		writeRawJSONField(&out, &comma, entry.Key, marshalJSONValue(desc))
 	}
 	out.WriteByte('}')
 	return json.RawMessage(out.Bytes())

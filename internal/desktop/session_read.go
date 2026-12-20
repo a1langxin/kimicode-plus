@@ -122,7 +122,7 @@ func (s *NativeService) readSession(ctx context.Context, id string) (cachedSessi
 	}()
 	go func() {
 		defer wg.Done()
-		turns, turnsErr = s.nativeTurns(reqCtx, id, 50)
+		turns, turnsErr = s.nativeTurns(reqCtx, id, sessionViewTurnLimit)
 		if turnsErr != nil {
 			cancel()
 		}
@@ -143,6 +143,7 @@ func (s *NativeService) readSession(ctx context.Context, id string) (cachedSessi
 	if turnsErr != nil {
 		return cachedSession{}, turnsErr
 	}
+	turns = compactCachedTurns(turns)
 	origins := s.loadSessionTurnOrigins(id, turns)
 	loaded := cachedSession{
 		session:            session,
@@ -302,6 +303,8 @@ func (s *NativeService) mergeSessionView(id string, mySeq uint64, start, loaded 
 		return previous
 	}
 	s.mergeColdSession(&loaded, previous, held)
+	loaded.turns = s.keepEarlierOpenTurns(id, previous.turns, loaded.turns)
+	loaded.trimLiveTurns()
 	if ended := s.releasedInteractions[id]; len(ended) > 0 {
 		if loaded.interactions == nil {
 			loaded.interactions = ended

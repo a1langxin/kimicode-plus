@@ -163,7 +163,7 @@ func permission(r *http.Request) string {
 }
 func nativeActionPermission(action string) string {
 	switch action {
-	case "bootstrap", "events.poll", "features.get", "config.get", "automation.get", "recovery.get", "diagnostics.get", "contracts.status", "attach.status":
+	case "bootstrap", "events.poll", "features.get", "config.get", "automation.get", "recovery.get", "diagnostics.get", "contracts.status", "attach.status", "extbridge.status", "extbridge.test":
 		return "core:read"
 	case "accounts.list", "accounts.switchPreflight":
 		return "credentials:read"
@@ -171,7 +171,7 @@ func nativeActionPermission(action string) string {
 		return "credentials:write"
 	case "contracts.report":
 		return "adapter:write"
-	case "models.list", "providers.modelSuggestion":
+	case "models.list", "providers.modelSuggestion", "providers.catalogStatus", "providers.catalogRefresh", "providers.resolveModelPreview", "providers.discoverModels":
 		return "models:read"
 	case "providers.updateModel", "providers.updateModels", "providers.saveOfficialForm":
 		return "models:write"
@@ -179,7 +179,7 @@ func nativeActionPermission(action string) string {
 		return "tasks:read"
 	case "managed.usage", "cache.summary", "cache.sessions", "cache.history", "cache.turns", "cache.retention", "cache.receipts", "quota.balances":
 		return "usage:read"
-	case "features.set", "config.save", "automation.set", "recovery.set", "attach.enable", "attach.disable", "attach.reopen":
+	case "features.set", "config.save", "automation.set", "recovery.set", "attach.enable", "attach.disable", "attach.reopen", "extbridge.save", "extbridge.takeover", "extbridge.cert.install", "extbridge.cert.uninstall", "extbridge.sysproxy.apply", "extbridge.sysproxy.restore":
 		return "settings:write"
 	case "planner.get", "planner.threads", "planner.service.get":
 		return "chat:read"
@@ -187,7 +187,7 @@ func nativeActionPermission(action string) string {
 		return "models:read"
 	case "update.status", "hostui.status":
 		return "update:read"
-	case "update.check", "update.apply", "update.autoCheck", "hostui.check", "hostui.apply", "hostui.reset":
+	case "update.check", "update.apply", "hostui.check", "hostui.apply", "hostui.reset":
 		return "update:write"
 	case "plugin.command.register", "plugin.command.unregister", "plugin.command.invoke":
 		return "plugins:write"

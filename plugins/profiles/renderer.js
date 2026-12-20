@@ -1,6 +1,6 @@
 /* 由 plugins/profiles-src/build/bundle.mjs 生成 */
 
-// plugins/agent-config-src/src/model/models.js
+// plugins/build/shared/models.js
 var CAPABILITY_LABELS = {
   image_in: "图片",
   video_in: "视频",
@@ -157,7 +157,7 @@ function matchProfileForDirectory(profiles, cwd) {
   };
 }
 
-// plugins/agent-config-src/src/model/timeout.js
+// plugins/build/shared/timeout.js
 var MIN_TIMEOUT_MS = 1e3;
 var MAX_TIMEOUT_MS = 72e5;
 var timeoutRange = "1–7200 秒（1000–7200000 毫秒，精确到 1 毫秒）";
@@ -194,7 +194,7 @@ function formatTimeout(ms, empty = "未设置") {
   return ms > 0 ? `${timeoutSecondsText(ms)} 秒` : empty;
 }
 
-// plugins/agent-config-src/src/model/rules.js
+// plugins/build/shared/rules.js
 var TOOL = /[\p{L}\p{N}_.:-]/u;
 function parseRulePattern(pattern) {
   const text = String(pattern ?? "");
@@ -378,6 +378,18 @@ function normalizeProfile(raw) {
     createdAt: Number.isFinite(Number(src.createdAt)) && Number(src.createdAt) > 0 ? Number(src.createdAt) : now,
     updatedAt: Number.isFinite(Number(src.updatedAt)) && Number(src.updatedAt) > 0 ? Number(src.updatedAt) : now
   };
+}
+var legacyModelId = (key) => /^.+@kp1-(fixed|follow)-[a-z0-9_]*-[a-f0-9]{10}$/.test(String(key ?? "").trim());
+function legacyProfileIssue(profile, livePool) {
+  const target = profile.applyAgentPool ? profile.agentPool : null;
+  const keys = normalizePoolEntries(target?.entries).map((entry) => entry.key);
+  if (profile.applyDefaultModel && legacyModelId(profile.defaultModel) || target && (legacyModelId(target.defaultModel) || keys.some(legacyModelId))) {
+    return "方案引用了旧专用模型。请在「子代理与权限」核对旧模型，再编辑方案并重新选择原模型。";
+  }
+  if (target && (Object.keys(livePool?.legacyPoolIds ?? {}).length > 0 || (livePool?.entries ?? []).some((entry) => legacyModelId(entry.key)) || legacyModelId(livePool?.defaultModel) || Object.values(livePool?.recoverableModelIds ?? {}).some((key) => keys.includes(key)))) {
+    return "当前模型池或目标模型仍依赖旧专用模型。请先在「子代理与权限」备份并迁移旧模型，再重新预览。";
+  }
+  return "";
 }
 function validateProfile(profile) {
   const errors = [];
@@ -675,6 +687,8 @@ function normalizeLiveConfigSnapshot(configRaw, poolRaw, rulesRaw) {
       revision: typeof pool.revision === "string" ? pool.revision : "",
       entries: poolEntries,
       defaultModel: typeof pool.defaultModel === "string" ? pool.defaultModel.trim() : "",
+      legacyPoolIds: pool.legacyPoolIds,
+      recoverableModelIds: pool.recoverableModelIds,
       timeoutMs,
       maxStepsPerTurn
     },
@@ -904,9 +918,11 @@ function domainFor(key, profile, preview, capture, run) {
       read: "agents.pool.get",
       write: "agents.pool.set",
       check(raw) {
-        if (!revision2 || raw?.revision !== revision2) throw conflict("子代理模型池在预览后被修改，或缺少可核对的版本。");
+        const current = normalizeLiveConfigSnapshot(null, raw, null).pool;
+        const legacyIssue = legacyProfileIssue(profile, current);
+        if (legacyIssue) throw conflict(legacyIssue);
+        if (!revision2 || current.revision !== revision2) throw conflict("子代理模型池在预览后被修改，或缺少可核对的版本。");
         if (!run.isRollback) {
-          const current = normalizeLiveConfigSnapshot(null, raw, null).pool;
           const touchesTimeout = Boolean(resolvePoolTimeoutWrite(profile.agentPool));
           const touchesSteps = Boolean(profile.agentPool?.maxSteps || profile.agentPool?.clearMaxSteps);
           capture.applyAgentPool = true;
@@ -1077,6 +1093,51 @@ function draftToProfile(draft) {
   };
 }
 
+// plugins/build/shared/dom.js
+function observeTheme(ctx, root, applyScheme = () => {
+}) {
+  const applyTheme = (theme) => {
+    const scheme = theme?.scheme === "dark" ? "dark" : "light";
+    root.dataset.ekdpScheme = scheme;
+    root.dataset.colorScheme = scheme;
+    applyScheme(scheme);
+  };
+  applyTheme(ctx.ui?.theme?.());
+  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
+  return () => themeSub?.dispose?.();
+}
+function surfaceClasses(mapping, value) {
+  const classes = String(value);
+  const names = classes.split(/\s+/);
+  const shared = names.map((name) => Object.hasOwn(mapping, name) ? mapping[name] : "").filter(Boolean);
+  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
+    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
+    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
+    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
+  }
+  return shared.length ? classes + " " + shared.join(" ") : classes;
+}
+function drawIcon(doc, paths, size, stroke = "1.9") {
+  const create = (tag) => typeof doc.createElementNS === "function" ? doc.createElementNS("http://www.w3.org/2000/svg", tag) : doc.createElement(tag);
+  const svg = create("svg");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", stroke);
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of paths) {
+    const path = create("path");
+    path.setAttribute("d", d);
+    if (typeof svg.append === "function") svg.append(path);
+    else svg.appendChild(path);
+  }
+  return svg;
+}
+
 // plugins/profiles-src/src/ui/common.js
 var LAYERS_ICON_PATH = "M12 3 2 8l10 5 10-5-10-5ZM2 13l10 5 10-5M2 18l10 5 10-5";
 var ICONS = Object.freeze({
@@ -1173,23 +1234,13 @@ var SHARED_CLASSES = {
   "pf-textarea": "ekdp-p-textarea",
   "pf-f-btn": "ekdp-p-btn ekdp-p-btn-sm"
 };
-function surfaceClasses(value) {
-  const classes = String(value);
-  const names = classes.split(/\s+/);
-  const shared = names.map((name) => Object.hasOwn(SHARED_CLASSES, name) ? SHARED_CLASSES[name] : "").filter(Boolean);
-  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
-    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
-    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
-    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
-  }
-  return shared.length ? classes + " " + shared.join(" ") : classes;
-}
+var surfaceClasses2 = (value) => surfaceClasses(SHARED_CLASSES, value);
 function el(doc, tag, attrs = {}, children = []) {
   const node = doc.createElement(tag);
   for (const [key, value] of Object.entries(attrs || {})) {
     if (value === void 0 || value === null || value === false) continue;
     if (key === "class") {
-      node.className = surfaceClasses(value);
+      node.className = surfaceClasses2(value);
     } else if (key === "text") {
       node.textContent = String(value);
     } else if (key === "disabled") {
@@ -1218,34 +1269,9 @@ function el(doc, tag, attrs = {}, children = []) {
   return node;
 }
 function createSvg(doc, paths, size = 15) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = doc.createElementNS(ns, "svg");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.75");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
+  const svg = drawIcon(doc, paths, size, "1.75");
   svg.setAttribute("focusable", "false");
-  for (const d of paths) {
-    const path = doc.createElementNS(ns, "path");
-    path.setAttribute("d", d);
-    svg.append(path);
-  }
   return svg;
-}
-function observeHostTheme(ctx, root) {
-  const applyTheme = (theme) => {
-    const scheme = theme?.scheme === "dark" ? "dark" : "light";
-    root.dataset.ekdpScheme = scheme;
-    root.dataset.colorScheme = scheme;
-  };
-  applyTheme(ctx.ui?.theme?.());
-  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
-  return () => themeSub?.dispose?.();
 }
 function createSwitchButton(doc, kit, options) {
   if (kit?.createSwitch) {
@@ -1293,7 +1319,7 @@ function mountProfileBanner(ctx, container, { alive, showProfile, ignorePrompt, 
   card.setAttribute("aria-live", "polite");
   host.append(style, card);
   container.append(host);
-  const stopTheme = observeHostTheme(ctx, host);
+  const stopTheme = observeTheme(ctx, host);
   const render = (data) => {
     if (!alive() || !data) return;
     const { profile, matchType, diff: currentDiff, cwd, sessionId } = data;
@@ -1366,13 +1392,17 @@ function mountProfileBanner(ctx, container, { alive, showProfile, ignorePrompt, 
 function createPreview({
   state,
   renderListView,
-  formatModelLabel,
   notifyUI,
   evaluateWorkspace,
   executeProfileApply,
   retryWithLatestBaseline,
   openEditEditor
 }) {
+  function formatModelLabel(key) {
+    if (!key) return "未设置";
+    const found = state.modelIndex.get(key);
+    return found ? `${found.displayName} (${found.key})` : key;
+  }
   function renderPoolSummaryText(entries, defaultModel, timeoutMs, maxSteps) {
     const parts = [];
     if (!entries || entries.length === 0) {
@@ -1673,11 +1703,6 @@ function createPanel({
   executeProfileApply,
   retryWithLatestBaseline
 }) {
-  function formatModelLabel(key) {
-    if (!key) return "未设置";
-    const found = state.modelIndex.get(key);
-    return found ? `${found.displayName} (${found.key})` : key;
-  }
   function renderProfileChips(doc, profile) {
     const chips = [];
     if (profile.applyDefaultModel) {
@@ -2546,7 +2571,6 @@ function createPanel({
   const { renderInspectView } = createPreview({
     state,
     renderListView,
-    formatModelLabel,
     notifyUI,
     evaluateWorkspace,
     executeProfileApply,
@@ -2577,7 +2601,7 @@ function createPanel({
     shell.append(head, noticeHost, scroll, footer);
     host.append(style, shell);
     container.append(host);
-    const stopTheme = observeHostTheme(ctx, host);
+    const stopTheme = observeTheme(ctx, host);
     const modelObservers = /* @__PURE__ */ new Set();
     const refreshChoices = () => {
       for (const update of modelObservers) update();
@@ -2952,7 +2976,7 @@ async function activate(ctx) {
         if (inspectId && state.view === "inspect") {
           const inspectProfile = state.profiles.find((p) => p.id === inspectId);
           if (inspectProfile) {
-            state.previewSnapshot = freezePreviewSnapshot(inspectProfile, state.live, state.activeCwd);
+            state.previewSnapshot = freezePreviewSnapshot(inspectProfile, state.live);
             if (state.applyRun && state.applyRun.profileId === inspectId && !state.applyRun.running) {
               for (const step of state.applyRun.steps) {
                 if (step.status === "conflict") {
@@ -3255,33 +3279,21 @@ async function activate(ctx) {
       if (disposed) return;
       recomputeMatchFromState();
       if (state.view === "inspect" && state.inspectProfileId === target.id && !state.applyRun?.running) {
-        state.previewSnapshot = freezePreviewSnapshot(target, state.live, state.activeCwd);
+        state.previewSnapshot = freezePreviewSnapshot(target, state.live);
       }
       notifyUI("background");
     });
   }
-  function freezePreviewSnapshot(profile, live, cwd) {
+  function freezePreviewSnapshot(profile, live) {
     if (!live || state.liveError) return null;
-    const snap = live;
     return {
       profileId: profile.id,
       profile: structuredClone(profile),
-      diff: cachedDiff(profile, snap),
-      directory: profile.directory || "",
-      cwd: cwd || "",
-      defaultModelBaseline: String(snap.defaultModel ?? ""),
-      poolRevision: typeof snap.pool?.revision === "string" ? snap.pool.revision : "",
-      rulesRevision: typeof snap.rules?.revision === "string" ? snap.rules.revision : "",
-      poolEntries: (Array.isArray(snap.pool?.entries) ? snap.pool.entries : []).map((e) => ({ key: e.key, desc: e.desc })),
-      poolDefaultModel: typeof snap.pool?.defaultModel === "string" ? snap.pool.defaultModel : "",
-      poolTimeoutMs: Number.isFinite(Number(snap.pool?.timeoutMs)) && Number(snap.pool?.timeoutMs) > 0 ? Math.round(Number(snap.pool?.timeoutMs)) : 0,
-      poolMaxStepsPerTurn: Number.isFinite(snap.pool?.maxStepsPerTurn) ? snap.pool.maxStepsPerTurn : 0,
-      dangerousCommandGuard: typeof snap.rules?.dangerousCommandGuard === "boolean" ? snap.rules.dangerousCommandGuard : null,
-      rules: (Array.isArray(snap.rules?.rules) ? snap.rules.rules : []).map((r) => ({
-        ...r,
-        ...r.rest ? { rest: { ...r.rest } } : {}
-      })),
-      frozenAt: Date.now()
+      diff: cachedDiff(profile, live),
+      defaultModelBaseline: live.defaultModel,
+      poolRevision: live.pool.revision,
+      rulesRevision: live.rules.revision,
+      legacyIssue: legacyProfileIssue(profile, live.pool)
     };
   }
   function buildInitialApplySteps(profile, { isRollback = false } = {}) {
@@ -3334,8 +3346,12 @@ async function activate(ctx) {
       return;
     }
     const profile = structuredClone(selected);
-    if (!profile) return;
     if (state.applyRun?.running) return;
+    const legacyIssue = !isRollback && frozen.legacyIssue || legacyProfileIssue(profile, state.live?.pool);
+    if (legacyIssue) {
+      setNotice("danger", legacyIssue, 8e3);
+      return;
+    }
     if (isRollback) {
       const rollbackCheck = validateRollbackTarget(rollbackTarget);
       if (!rollbackCheck.ok) {
@@ -3362,20 +3378,10 @@ async function activate(ctx) {
       steps: []
     };
     const previewSnapshot = isRollback ? {
-      profileId: profile.id,
-      directory: profile.directory || "",
-      cwd: "",
-      defaultModelBaseline: typeof profile.appliedDefaultModel === "string" ? profile.appliedDefaultModel : "",
-      poolRevision: typeof profile.agentPool?.expectedRevision === "string" ? profile.agentPool.expectedRevision : "",
-      rulesRevision: typeof profile.rulesExpectedRevision === "string" ? profile.rulesExpectedRevision : "",
-      poolEntries: Array.isArray(profile.agentPool?.entries) ? profile.agentPool.entries.map((e) => ({ key: e.key, desc: e.desc })) : [],
-      poolDefaultModel: typeof profile.agentPool?.defaultModel === "string" ? profile.agentPool.defaultModel : "",
-      poolTimeoutMs: parseOptionalPositiveInt(profile.agentPool?.timeoutMs ?? profile.agentPool?.timeout_ms) || 0,
-      poolMaxStepsPerTurn: parseOptionalPositiveInt(profile.agentPool?.maxSteps) || 0,
-      dangerousCommandGuard: typeof profile.dangerousCommandGuard === "boolean" ? profile.dangerousCommandGuard : null,
-      rules: Array.isArray(profile.rules) ? profile.rules.map((r) => ({ ...r })) : [],
-      frozenAt: Date.now()
-    } : state.previewSnapshot;
+      defaultModelBaseline: profile.appliedDefaultModel ?? "",
+      poolRevision: profile.agentPool?.expectedRevision,
+      rulesRevision: profile.rulesExpectedRevision
+    } : frozen;
     let steps;
     const prevRun = retryFailedOnly && state.applyRun && state.applyRun.profileId === profile.id && Boolean(state.applyRun.isRollback) === isRollback ? state.applyRun : null;
     const prevRollbackCapture = !isRollback && prevRun?.preApplyCapture ? prevRun.preApplyCapture : null;
@@ -3395,7 +3401,6 @@ async function activate(ctx) {
       capturedAt: Date.now(),
       applyDefaultModel: false,
       defaultModel: "",
-      defaultModelBaselineRevision: "",
       applyAgentPool: false,
       agentPool: {
         entries: [],
@@ -3529,7 +3534,7 @@ async function activate(ctx) {
     } else {
       const profile = state.profiles.find((p) => p.id === profileId);
       if (profile && state.live) {
-        state.previewSnapshot = freezePreviewSnapshot(profile, state.live, state.activeCwd);
+        state.previewSnapshot = freezePreviewSnapshot(profile, state.live);
       }
     }
     recomputeMatchFromState();

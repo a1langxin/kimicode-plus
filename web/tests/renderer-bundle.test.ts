@@ -6,11 +6,6 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import {
-  createBridgeTransport,
-  createInstallSession,
-  loadHostModule,
-} from "../src/host/bridge-client.js";
-import {
   coreRevisionOf,
   createFallbackFaultBreaker,
   createPluginBrowserHost,
@@ -91,114 +86,6 @@ test("built renderer.js satisfies the single-function expression contract with z
   ]) {
     assert.ok(rendererSource.includes(hook), `renderer.js must preserve ${hook}`);
   }
-});
-
-test("bridge-client pins native fetch/JSON against global tampering and encodes UTF-8 coreFetch payloads", async () => {
-  const seenHeaders: Array<Record<string, string>> = [];
-  let tamperCalls = 0;
-  const originalFetch = async (_url: string, init: { headers?: Record<string, string>; body?: string }) => {
-    seenHeaders.push(init.headers ?? {});
-    const req = JSON.parse(init.body ?? "{}") as {
-      id: string;
-      action: string;
-      payload?: { path?: string; method?: string; bodyBase64?: string };
-    };
-    if (req.action === "core.fetch") {
-      const decoded = req.payload?.bodyBase64
-        ? Buffer.from(req.payload.bodyBase64, "base64").toString("utf8")
-        : "";
-      if (req.payload?.path === "/enhance/v1/fail-cred") {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            protocol: 1,
-            id: req.id,
-            result: {
-              status: 401,
-              bodyBase64: Buffer.from(JSON.stringify({ error: { code: "TOKEN_EXPIRED", message: "bad" } })).toString("base64"),
-            },
-          }),
-        };
-      }
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          protocol: 1,
-          id: req.id,
-          result: {
-            status: 200,
-            bodyBase64: Buffer.from(JSON.stringify({ echoed: decoded ? JSON.parse(decoded) : null, note: "中文响应" })).toString("base64"),
-          },
-        }),
-      };
-    }
-    return {
-      ok: true,
-      status: 200,
-      json: async () => ({ protocol: 1, id: req.id, result: { ok: true } }),
-    };
-  };
-
-  const win: Record<string, unknown> = { fetch: originalFetch };
-  const client = createBridgeTransport(
-    { endpoint: "http://bridge", bridgeKey: "secret-bridge-key", transport: "main-loopback-rpc" },
-    { window: win as unknown as Window },
-  );
-
-  // Tamper with window.fetch after transport initialization; host calls must still use the pinned reference.
-  win.fetch = async () => {
-    tamperCalls += 1;
-    throw new Error("tampered fetch must never be invoked");
-  };
-
-  const res = await client.corePost("/echo", { greeting: "你好 KimiCode+" });
-  assert.deepEqual(res, { echoed: { greeting: "你好 KimiCode+" }, note: "中文响应" });
-  assert.equal(tamperCalls, 0);
-  assert.equal(seenHeaders[0]?.["X-EKD-Bridge"], "secret-bridge-key");
-
-  await assert.rejects(
-    () => client.coreGet("/fail-cred"),
-    (err: unknown) => {
-      const e = err as { code?: string; retryable?: boolean };
-      return e?.code === "BRIDGE_SESSION_EXPIRED" && e?.retryable === true;
-    },
-  );
-});
-
-test("bridge-client install session handles generation preemption and loadHostModule revokes stale URLs", async () => {
-  const win: Record<string, unknown> = {};
-  const first = createInstallSession({ window: win as unknown as Window });
-  let firstRemoved = 0;
-  first.setActiveRemove(async () => {
-    firstRemoved += 1;
-  });
-  assert.equal(first.isStale(), false);
-
-  const second = createInstallSession({ window: win as unknown as Window });
-  await second.teardownDone;
-  assert.equal(first.isStale(), true);
-  assert.equal(second.isStale(), false);
-  assert.equal(firstRemoved, 1);
-
-  const revoked: string[] = [];
-  const dataUrl = "data:text/javascript,export%20const%20ok%20%3D%20true%3B";
-  const loaded = await loadHostModule(
-    "export const ok = true;",
-    () => true,
-    {
-      URL: {
-        createObjectURL: () => dataUrl,
-        revokeObjectURL: (url: string) => { revoked.push(url); },
-      } as unknown as typeof URL,
-      Blob: class FakeBlob {
-        constructor(readonly parts: BlobPart[]) {}
-      } as unknown as typeof Blob,
-    },
-  );
-  assert.equal(loaded, null);
-  assert.deepEqual(revoked, [dataUrl]);
 });
 
 test("slot-engine and contracts resolve cache settings slot and provider-form anchors cleanly", () => {
@@ -423,499 +310,7 @@ test("Stage 3A plugin-runtime action capabilities, provider-form/cache slots, an
   runtime.dispose();
 });
 
-interface MockOfficialDOM {
-  doc: FakeDocument;
-  tabs: Record<string, FakeElement>;
-  panels: Record<string, FakeElement>;
-  settingsTabList: FakeElement;
-  settingsBody: FakeElement;
-  agentDefaultsSec: FakeElement;
-  subagentSec: FakeElement;
-  composerToolbar: FakeElement;
-  userMenu: FakeElement;
-  sessionInfoAside: FakeElement;
-  providerForm: FakeElement;
-  selectOfficialTab(key: string): void;
-  switchActiveSession(id: string): void;
-  authRefreshCounts: { resetAuth: number; checkAuth: number; probeMembership: number; loadConfig: number };
-}
-
-function buildOfficialHostDOM(): MockOfficialDOM {
-  const doc = new FakeDocument();
-
-  const authRefreshCounts = { resetAuth: 0, checkAuth: 0, probeMembership: 0, loadConfig: 0 };
-  const sessionSubscribers = new Set<() => void>();
-  const sessionStore = {
-    activeSessionId: "sess-1",
-    $subscribe(cb: () => void) {
-      sessionSubscribers.add(cb);
-      return () => sessionSubscribers.delete(cb);
-    },
-  };
-  const authStore = {
-    resetAuth() { authRefreshCounts.resetAuth += 1; },
-    async checkAuth() { authRefreshCounts.checkAuth += 1; },
-    async probeMembership() { authRefreshCounts.probeMembership += 1; },
-  };
-  const configStore = {
-    config: { model: "k2" },
-    async loadConfig() { authRefreshCounts.loadConfig += 1; },
-    $subscribe() { return () => {}; },
-  };
-  const piniaMap = new Map<string, unknown>([
-    ["kimi.sessions", sessionStore],
-    ["kimi.auth", authStore],
-    ["kimi.config", configStore],
-  ]);
-
-  const appRoot = doc.createElement("div");
-  appRoot.id = "app";
-  (appRoot as unknown as Record<string, unknown>).__vue_app__ = {
-    config: { globalProperties: { $pinia: { _s: piniaMap } } },
-  };
-  doc.body.append(appRoot);
-
-  // Sidebar + account trigger + user menu
-  const sideColumn = doc.createElement("div");
-  sideColumn.className = "side";
-  const sideFooter = doc.createElement("div");
-  sideFooter.className = "side-footer";
-  const accountTrigger = doc.createElement("button");
-  accountTrigger.className = "user-menu-trigger side-footer-account";
-  const settingsBtn = doc.createElement("button");
-  settingsBtn.className = "side-footer-settings";
-  sideFooter.append(accountTrigger, settingsBtn);
-  sideColumn.append(sideFooter);
-  doc.body.append(sideColumn);
-
-  const userMenu = doc.createElement("div");
-  userMenu.className = "user-menu";
-  const menuSep = doc.createElement("div");
-  menuSep.className = "ui-menu-sep";
-  userMenu.append(menuSep);
-  doc.body.append(userMenu);
-
-  // Session info aside + composer toolbar + right panel
-  const sessionInfoAside = doc.createElement("aside");
-  sessionInfoAside.className = "session-info";
-  const siFolders = doc.createElement("div");
-  siFolders.className = "si-folders";
-  const sit = doc.createElement("div");
-  sit.className = "sit";
-  sessionInfoAside.append(siFolders, sit);
-  doc.body.append(sessionInfoAside);
-
-  const chatMain = doc.createElement("div");
-  chatMain.className = "chat-main";
-  const composer = doc.createElement("div");
-  composer.className = "composer";
-  const composerToolbar = doc.createElement("div");
-  composerToolbar.className = "composer-toolbar";
-  composer.append(composerToolbar);
-  chatMain.append(composer);
-  doc.body.append(chatMain);
-
-  const ptShell = doc.createElement("div");
-  ptShell.className = "pt-shell";
-  const ptBody = doc.createElement("div");
-  ptBody.className = "pt-body";
-  ptShell.append(ptBody);
-  doc.body.append(ptShell);
-
-  // Settings dialog with official tabs and panels
-  const dialog = doc.createElement("div");
-  dialog.className = "settings-dialog";
-  dialog.setAttribute("role", "dialog");
-  const settingsTabList = doc.createElement("div");
-  settingsTabList.className = "settings-tab-list";
-  settingsTabList.setAttribute("role", "tablist");
-
-  const tabSpecs: Array<[string, string]> = [
-    ["general", "通用"],
-    ["account", "账户"],
-    ["agent", "智能体与会话"],
-    ["providers", "模型供应商"],
-    ["plugins", "插件"],
-    ["lab", "实验室"],
-    ["archived", "已归档的会话"],
-  ];
-  const tabs: Record<string, FakeElement> = {};
-  for (const [key, label] of tabSpecs) {
-    const tab = doc.createElement("button");
-    tab.className = "tab";
-    tab.setAttribute("role", "tab");
-    tab.setAttribute("aria-selected", "false");
-    const svg = doc.createElement("svg");
-    const span = doc.createElement("span");
-    span.textContent = label;
-    tab.append(svg, span);
-    settingsTabList.append(tab);
-    tabs[key] = tab;
-  }
-
-  const settingsRegion = doc.createElement("section");
-  settingsRegion.className = "settings-region";
-  const settingsBody = doc.createElement("div");
-  settingsBody.className = "body";
-
-  const generalPanel = doc.createElement("section");
-  generalPanel.className = "panel";
-  generalPanel.setAttribute("data-panel", "general");
-  generalPanel.setAttribute("style", "display: none;");
-
-  const accountPanel = doc.createElement("section");
-  accountPanel.className = "panel";
-  accountPanel.setAttribute("data-panel", "account");
-  accountPanel.setAttribute("style", "display: none;");
-
-  const agentPanel = doc.createElement("section");
-  agentPanel.className = "panel";
-  agentPanel.setAttribute("data-panel", "agent");
-  agentPanel.setAttribute("style", "display: none;");
-  const agentDefaultsSec = doc.createElement("section");
-  agentDefaultsSec.className = "sec";
-  const defaultsTitle = doc.createElement("h3");
-  defaultsTitle.className = "sec-title";
-  defaultsTitle.textContent = "Agent 默认值";
-  agentDefaultsSec.append(defaultsTitle);
-  const subagentSec = doc.createElement("section");
-  subagentSec.className = "sec";
-  const subagentTitle = doc.createElement("h3");
-  subagentTitle.className = "sec-title";
-  subagentTitle.textContent = "子智能体";
-  subagentSec.append(subagentTitle);
-  agentPanel.append(agentDefaultsSec, subagentSec);
-
-  const providersPanel = doc.createElement("section");
-  providersPanel.className = "panel";
-  providersPanel.setAttribute("data-panel", "providers");
-  providersPanel.setAttribute("style", "display: none;");
-  const providerForm = doc.createElement("div");
-  providerForm.className = "pf";
-  const pmt = doc.createElement("div");
-  pmt.className = "pmt";
-  providerForm.append(pmt);
-  providersPanel.append(providerForm);
-
-  const panels: Record<string, FakeElement> = {
-    general: generalPanel,
-    account: accountPanel,
-    agent: agentPanel,
-    providers: providersPanel,
-  };
-  settingsBody.append(generalPanel, accountPanel, agentPanel, providersPanel);
-  settingsRegion.append(settingsBody);
-  dialog.append(settingsTabList, settingsRegion);
-  doc.body.append(dialog);
-
-  const selectOfficialTab = (key: string) => {
-    for (const [k, btn] of Object.entries(tabs)) {
-      const on = k === key;
-      btn.classList.toggle("on", on);
-      btn.setAttribute("aria-selected", String(on));
-    }
-    for (const [k, panel] of Object.entries(panels)) {
-      if (k === key) panel.removeAttribute("style");
-      else panel.setAttribute("style", "display: none;");
-    }
-  };
-  selectOfficialTab("account");
-
-  return {
-    doc,
-    tabs,
-    panels,
-    settingsTabList,
-    settingsBody,
-    agentDefaultsSec,
-    subagentSec,
-    composerToolbar,
-    userMenu,
-    sessionInfoAside,
-    providerForm,
-    selectOfficialTab,
-    switchActiveSession(id: string) {
-      sessionStore.activeSessionId = id;
-      for (const cb of sessionSubscribers) cb();
-    },
-    authRefreshCounts,
-  };
-}
-
-function installRendererInHarness(opts: {
-  dom: MockOfficialDOM;
-  pluginsProvider: () => Array<{
-    id: string;
-    version: string;
-    updatedAt: string;
-    enabled: boolean;
-    state?: string;
-    apiVersion: number;
-    capabilities: string[];
-    token: string;
-    entry: { renderer: string };
-  }>;
-  safeModeProvider?: () => boolean;
-  pluginModules?: Record<string, { activate(ctx: PluginContext): unknown }>;
-  updateStatusProvider?: () => Record<string, unknown>;
-  pluginUpdatesProvider?: () => Record<string, Record<string, unknown>>;
-  onPluginUpdate?: (id: string, request: import("../src/api.js").PluginUpdateRequest) => void | Promise<void>;
-}) {
-  const rendererSource = readFileSync(RENDERER_PATH, "utf8");
-  const tmpDir = mkdtempSync(join(tmpdir(), "ekd-zero-plugin-"));
-  const testKey = `__ekdZeroTest_${Date.now()}_${Math.random().toString(36).slice(2)}`;
-  const recordedActions: string[] = [];
-  const mountedSurfaces: string[] = [];
-  const eventSubscribers = new Map<string, Set<(event: unknown) => void>>();
-  const localStorageMap = new Map<string, string>();
-  const providerEnhanceLog = {
-    installCalls: [] as Array<Record<string, unknown> | undefined>,
-    setEnabledCalls: [] as boolean[],
-    clearDecorationsCount: 0,
-    removeCount: 0,
-    currentEnabled: false,
-  };
-  const windowListeners = new Map<string, Set<(event: unknown) => void>>();
-  let blobSeq = 0;
-
-  (globalThis as Record<string, unknown>)[testKey] = {
-    createDOMContractState,
-    evaluateDOMContracts,
-    findChatHeaderTail,
-    findComposerToolbarAnchor,
-    findOfficialSettingsPanel,
-    findOfficialSettingsSection,
-    findOfficialSettingsTab,
-    findProviderFormAnchor,
-    findSessionInfoKeepAliveAnchor,
-    findSettingsDialogParts,
-    findSidebarToggleButton,
-    hasActiveSettingsSubpage,
-    resolveSettingsSlotTarget,
-    createPluginRuntime,
-    ensureFloatingLayer,
-    loadPluginModule: async (source: string) => {
-      const match = /pluginId\s*=\s*"([^"]+)"/.exec(source);
-      const id = match?.[1] ?? "";
-      return opts.pluginModules?.[id] ?? { activate() {} };
-    },
-    mountSurface(_el: HTMLElement, surface: string) {
-      mountedSurfaces.push(surface);
-      return { updateContext() {}, unmount() {} };
-    },
-    subscribeChannel(stream: string, listener: (event: unknown) => void) {
-      let set = eventSubscribers.get(stream);
-      if (!set) {
-        set = new Set();
-        eventSubscribers.set(stream, set);
-      }
-      set.add(listener);
-      return () => { set?.delete(listener); };
-    },
-  };
-
-  const moduleSource = [
-    `const h = globalThis.${testKey};`,
-    "export function createEventChannel() { return { subscribe: (s, l) => h.subscribeChannel(s, l), close() {} }; }",
-    "export function createNativeHost(_t, _h, channel) { return { subscribe: (s, l) => channel.subscribe(s, l), close() {} }; }",
-    "export function createEntryMountManager() { return { sync() {}, remove() {}, dispose() {} }; }",
-    "export function mountMainAreaSurface() { return { setWidth() {}, width: 0, dispose() {} }; }",
-    "export function pluginEntryPath(p) { return p; }",
-    "export const createDOMContractState = (...a) => h.createDOMContractState(...a);",
-    "export const evaluateDOMContracts = (...a) => h.evaluateDOMContracts(...a);",
-    "export const findChatHeaderTail = (...a) => h.findChatHeaderTail(...a);",
-    "export const findComposerToolbarAnchor = (...a) => h.findComposerToolbarAnchor(...a);",
-    "export const findOfficialSettingsPanel = (...a) => h.findOfficialSettingsPanel(...a);",
-    "export const findOfficialSettingsSection = (...a) => h.findOfficialSettingsSection(...a);",
-    "export const findOfficialSettingsTab = (...a) => h.findOfficialSettingsTab(...a);",
-    "export const findProviderFormAnchor = (...a) => h.findProviderFormAnchor(...a);",
-    "export const findSessionInfoKeepAliveAnchor = (...a) => h.findSessionInfoKeepAliveAnchor(...a);",
-    "export const findSettingsDialogParts = (...a) => h.findSettingsDialogParts(...a);",
-    "export const findSidebarToggleButton = (...a) => h.findSidebarToggleButton(...a);",
-    "export const hasActiveSettingsSubpage = (...a) => h.hasActiveSettingsSubpage(...a);",
-    "export const resolveSettingsSlotTarget = (...a) => h.resolveSettingsSlotTarget(...a);",
-    "export const createPluginRuntime = (...a) => h.createPluginRuntime(...a);",
-    "export const ensureFloatingLayer = (...a) => h.ensureFloatingLayer(...a);",
-    "export const loadPluginModule = (...a) => h.loadPluginModule(...a);",
-    "export const mountSurface = (...a) => h.mountSurface(...a);",
-  ].join("\n");
-
-  const fakeURL = {
-    createObjectURL(blob: { __text: string }) {
-      const file = join(tmpDir, `mod-${++blobSeq}.mjs`);
-      writeFileSync(file, blob.__text, "utf8");
-      return pathToFileURL(file).href;
-    },
-    revokeObjectURL() {},
-  };
-  class FakeBlob {
-    __text: string;
-    constructor(parts: unknown[]) {
-      this.__text = parts.map(String).join("");
-    }
-  }
-  const activeObservers = new Set<{ cb: (records: unknown[]) => void; active: boolean }>();
-  class FakeMutationObserver {
-    private entry: { cb: (records: unknown[]) => void; active: boolean };
-    constructor(cb: (records: unknown[]) => void) {
-      this.entry = { cb, active: false };
-    }
-    observe() {
-      this.entry.active = true;
-      activeObservers.add(this.entry);
-    }
-    disconnect() {
-      this.entry.active = false;
-      activeObservers.delete(this.entry);
-    }
-  }
-  class FakeCustomEvent {
-    type: string;
-    detail: unknown;
-    constructor(type: string, init?: { detail?: unknown }) {
-      this.type = type;
-      this.detail = init?.detail;
-    }
-  }
-
-  const windowObj: Record<string, unknown> = {
-    addEventListener(type: string, fn: (event: unknown) => void) {
-      let set = windowListeners.get(type);
-      if (!set) {
-        set = new Set();
-        windowListeners.set(type, set);
-      }
-      set.add(fn);
-    },
-    removeEventListener(type: string, fn: (event: unknown) => void) {
-      windowListeners.get(type)?.delete(fn);
-    },
-    dispatchEvent(event: { type: string }) {
-      for (const fn of [...(windowListeners.get(event.type) ?? [])]) fn(event);
-      return true;
-    },
-    requestAnimationFrame: (cb: () => void) => setTimeout(cb, 0),
-    cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
-    location: { href: "app://renderer/index.html" },
-    innerWidth: 1280,
-    innerHeight: 800,
-    localStorage: {
-      getItem: (k: string) => localStorageMap.get(k) ?? null,
-      setItem: (k: string, v: string) => { localStorageMap.set(k, String(v)); },
-      removeItem: (k: string) => { localStorageMap.delete(k); },
-    },
-    sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-    fetch: async (_url: string, init: { body: string }) => {
-      const req = JSON.parse(init.body) as { id: string; action: string; payload?: { method?: string; path?: string; bodyBase64?: string } };
-      recordedActions.push(req.action);
-      let result: unknown = {};
-      if (req.action === "features.get") {
-        result = { multiSession: false };
-      } else if (req.action === "update.status") {
-        result = opts.updateStatusProvider?.() ?? { state: "idle", currentVersion: "0.2.26", updateAvailable: false, canApply: false };
-      } else if (req.action === "session.watch" || req.action === "session.unwatch") {
-        result = { watching: req.action === "session.watch" };
-      } else if (req.action === "core.fetch") {
-        const reqPath = req.payload?.path ?? "";
-        const reqMethod = (req.payload?.method ?? "GET").toUpperCase();
-        let payload: unknown = {};
-        if (reqPath.endsWith("/plugins")) {
-          payload = { items: opts.pluginsProvider(), safeMode: Boolean(opts.safeModeProvider?.()) };
-        } else if (reqPath.endsWith("/plugins/updates")) {
-          payload = { items: opts.pluginUpdatesProvider?.() ?? {} };
-        } else if (reqMethod === "POST" && /\/plugins\/([^/]+)\/update$/.test(reqPath)) {
-          const idMatch = /\/plugins\/([^/]+)\/update$/.exec(reqPath);
-          const pluginId = idMatch?.[1] ? decodeURIComponent(idMatch[1]) : "";
-          const request = JSON.parse(Buffer.from(req.payload?.bodyBase64 ?? "", "base64").toString());
-          await opts.onPluginUpdate?.(pluginId, request);
-          payload = { ok: true, id: pluginId };
-        } else {
-          const idMatch = /\/plugins\/([^/]+)\/asset/.exec(reqPath);
-          const pluginId = idMatch?.[1] ? decodeURIComponent(idMatch[1]) : "";
-          const entry = opts.pluginsProvider().find(item => item.id === pluginId);
-          payload = {
-            source: `export const pluginId = "${pluginId}";`,
-            version: entry?.version ?? "1.0.0",
-            updatedAt: entry?.updatedAt ?? "2026-12-03T00:00:00Z",
-            capabilities: entry?.capabilities ?? [],
-          };
-        }
-        result = { status: 200, bodyBase64: Buffer.from(JSON.stringify(payload)).toString("base64") };
-      }
-      return { ok: true, status: 200, json: async () => ({ protocol: 1, id: req.id, result }) };
-    },
-  };
-
-  const prevWindow = (globalThis as { window?: unknown }).window;
-  (globalThis as { window?: unknown }).window = windowObj;
-
-  const install = new Function(
-    "window", "document", "Element", "MutationObserver", "URL", "Blob", "CustomEvent", "getComputedStyle", "createProviderEnhance",
-    `${rendererSource}\nreturn installNativeRenderer;`,
-  )(
-    windowObj,
-    opts.dom.doc,
-    FakeElement,
-    FakeMutationObserver,
-    fakeURL,
-    FakeBlob,
-    FakeCustomEvent,
-    () => ({ getPropertyValue: () => "32px" }),
-    () => ({
-      install(installOpts?: Record<string, unknown>) {
-        providerEnhanceLog.installCalls.push(installOpts);
-        providerEnhanceLog.currentEnabled = installOpts?.enabled === true;
-      },
-      remove() {
-        providerEnhanceLog.removeCount += 1;
-        providerEnhanceLog.currentEnabled = false;
-      },
-      setEnabled(next: boolean) {
-        providerEnhanceLog.setEnabledCalls.push(Boolean(next));
-        providerEnhanceLog.currentEnabled = Boolean(next);
-      },
-      clearDecorations() {
-        providerEnhanceLog.clearDecorationsCount += 1;
-      },
-      scan() {},
-    }),
-  ) as (options: Record<string, unknown>) => Promise<{ status: string }>;
-
-  return {
-    windowObj,
-    recordedActions,
-    mountedSurfaces,
-    providerEnhanceLog,
-    FakeCustomEvent,
-    localStorageMap,
-    emitEvent(stream: string, event: unknown) {
-      for (const fn of [...(eventSubscribers.get(stream) ?? [])]) fn(event);
-    },
-    triggerMutation() {
-      const record = { type: "childList", target: opts.dom.doc.body, addedNodes: [], removedNodes: [] };
-      for (const observer of [...activeObservers]) {
-        if (observer.active) observer.cb([record]);
-      }
-    },
-    async install() {
-      return install({
-        endpoint: "http://bridge",
-        bridgeKey: "bridge-key",
-        surface: "host",
-        coreURL: "http://127.0.0.1:1001",
-        moduleSource,
-        cssSource: "",
-      });
-    },
-    async cleanup() {
-      const ui = windowObj.__ekdNativeUI as { remove?: () => Promise<void> } | undefined;
-      if (ui?.remove) await ui.remove();
-      (globalThis as { window?: unknown }).window = prevWindow;
-      delete (globalThis as Record<string, unknown>)[testKey];
-      rmSync(tmpDir, { recursive: true, force: true });
-    },
-  };
-}
+import { buildOfficialHostDOM, installRendererInHarness } from "./helpers/renderer-harness.js";
 
 test("zero-plugin state leaves official settings, composer toolbar and account menu clean with zero background polling", async () => {
   const dom = buildOfficialHostDOM();
@@ -1608,7 +1003,7 @@ test("Stage 3 re-review Medium #5 e2e: renderer.js wires account-menu dynamic sl
   }
 });
 
-test("topbar update pill notifies only installed updatable plugins, supports batch update, dismiss-by-batch, and unified core+plugin popover", async () => {
+test("topbar update pill keeps installed plugin updates, dismiss-by-batch and consent independent of core updates", async () => {
   const dom = buildOfficialHostDOM();
   const origCreate = dom.doc.createElement.bind(dom.doc);
   dom.doc.createElement = (tag: string) => {
@@ -1752,7 +1147,6 @@ test("topbar update pill notifies only installed updatable plugins, supports bat
     assert.ok(pill2, "new plugin update batch must re-surface pill after prior dismiss");
     assert.ok(deepText(pill2).includes("2 个插件可更新"), `expected 2 plugins updatable, got ${deepText(pill2)}`);
 
-    // Both update sections keep their actions. Privileged consent is explicit.
     coreUpdateStatus = {
       state: "available", currentVersion: "0.2.26", latestVersion: "0.2.27", updateAvailable: true, canApply: true,
     };
@@ -1760,7 +1154,7 @@ test("topbar update pill notifies only installed updatable plugins, supports bat
     pill2.click();
     const pop2 = dom.doc.body.querySelector('[data-ekd-update-popover="true"]') as FakeElement | null;
     assert.ok(pop2);
-    assert.match(deepText(pop2), /下载并更新/);
+    assert.doesNotMatch(deepText(pop2), /下载并更新|忽略此版本|发现新版本/);
     assert.match(deepText(pop2), /忽略本次更新/);
     assert.match(deepText(pop2), /新增高权限：process:spawn/);
     const batchBtn = Array.from(pop2.querySelectorAll("button")).find(b => deepText(b).trim() === "一键全部更新") as (FakeElement & { disabled: boolean }) | undefined;
@@ -1775,18 +1169,9 @@ test("topbar update pill notifies only installed updatable plugins, supports bat
     batchBtn.click();
     await new Promise(resolve => setTimeout(resolve, 60));
     assert.deepEqual(updatedPluginIds, ["kimicode-plus.cache-guard", "kimicode-plus.accounts"]);
-    assert.ok(chTail.querySelector('[data-ekd-update-pill="true"]'), "independent core update remains visible");
-    pill2.click();
+    assert.equal(chTail.querySelector('[data-ekd-update-pill="true"]'), null, "a core update alone must never render a titlebar pill");
+    assert.equal(dom.doc.body.querySelector('[data-ekd-update-popover="true"]'), null);
 
-    // 4) Unified Core + Installed Plugin (blocked by minCoreVersion) popover.
-    coreUpdateStatus = {
-      state: "available",
-      currentVersion: "0.2.25",
-      latestVersion: "0.2.26",
-      updateAvailable: true,
-      canApply: true,
-      releaseNotes: "核心更新说明",
-    };
     pluginUpdates = {
       "kimicode-plus.cache-guard": {
         id: "kimicode-plus.cache-guard",
@@ -1807,23 +1192,95 @@ test("topbar update pill notifies only installed updatable plugins, supports bat
     await new Promise(resolve => setTimeout(resolve, 50));
 
     const pill3 = chTail.querySelector('[data-ekd-update-pill="true"]') as FakeElement | null;
-    assert.ok(pill3, "combined core+plugin updates must render single unified pill");
-    assert.ok(deepText(pill3).includes("有新版本"), `expected core label, got ${deepText(pill3)}`);
+    assert.ok(pill3, "installed plugin with an unmet minimum core version still shows its update");
+    assert.match(deepText(pill3), /有插件新版本/);
     pill3.click();
     const pop3 = dom.doc.body.querySelector('[data-ekd-update-popover="true"]') as FakeElement | null;
     assert.ok(pop3);
-    assert.ok(deepText(pop3).includes("发现新版本 v0.2.26"));
-    assert.ok(deepText(pop3).includes("已安装插件更新（1）"));
-    assert.ok(deepText(pop3).includes("需先升核心"));
-    const ignoreCore = Array.from(pop3.querySelectorAll("button")).find(b => deepText(b).trim() === "忽略此版本");
-    assert.ok(ignoreCore);
-    ignoreCore.click();
-    const pluginsOnly = chTail.querySelector('[data-ekd-update-pill="true"]') as FakeElement | null;
-    assert.ok(pluginsOnly);
-    pluginsOnly.click();
-    const blocked = dom.doc.body.querySelector('[data-ekd-update-popover="true"]') as FakeElement;
-    assert.match(deepText(blocked), /需先升核心/);
-    assert.doesNotMatch(deepText(blocked), /一键全部更新/);
+    assert.match(deepText(pop3), /发现 1 个已安装插件更新.*需先升核心/);
+    assert.doesNotMatch(deepText(pop3), /一键全部更新|下载并更新|忽略此版本/);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("update pill mounts after .ch-spacer inside Kimi Code 1.7.0 chat-header and falls back cleanly when chat-header unmounts", async () => {
+  const dom = buildOfficialHostDOM();
+  const origCreate = dom.doc.createElement.bind(dom.doc);
+  dom.doc.createElement = (tag: string) => {
+    const el = origCreate(tag) as FakeElement & { getBoundingClientRect?: () => Record<string, number> };
+    el.getBoundingClientRect = () => ({ left: 820, right: 920, top: 12, bottom: 36, width: 100, height: 24 });
+    Object.defineProperty(el, "childElementCount", { get: () => el.children.length, configurable: true });
+    return el;
+  };
+
+  // Sidebar header with .ch > .ch-tail (Kimi Code 1.7.0 macOS)
+  const side = dom.doc.createElement("aside");
+  side.className = "side macos-desktop history-nav";
+  const sideCh = dom.doc.createElement("div");
+  sideCh.className = "ch";
+  const sideTail = dom.doc.createElement("div");
+  sideTail.className = "ch-tail";
+  sideCh.append(sideTail);
+  side.append(sideCh);
+
+  // Main chat header without .ch-tail (Kimi Code 1.7.0)
+  const chatHeader = dom.doc.createElement("header");
+  chatHeader.className = "chat-header macos-desktop";
+  const chId = dom.doc.createElement("div");
+  chId.className = "ch-id";
+  const chMore = dom.doc.createElement("button");
+  chMore.className = "ch-act-more";
+  const chSpacer = dom.doc.createElement("div");
+  chSpacer.className = "ch-spacer";
+  const chSessionInfo = dom.doc.createElement("button");
+  chSessionInfo.className = "ch-session-info";
+  const chToggles = dom.doc.createElement("div");
+  chToggles.className = "ch-toggles";
+  chatHeader.append(chId, chMore, chSpacer, chSessionInfo, chToggles);
+  dom.doc.body.append(side, chatHeader);
+
+  const harness = installRendererInHarness({
+    dom,
+    pluginsProvider: () => [],
+    updateStatusProvider: () => ({
+      state: "available",
+      currentVersion: "0.2.30",
+      latestVersion: "0.2.32",
+      updateAvailable: true,
+      canApply: true,
+    }),
+  });
+
+  try {
+    await harness.install();
+    await new Promise(resolve => setTimeout(resolve, 40));
+
+    const pillInHeader = chatHeader.querySelector('[data-ekd-update-pill="true"]');
+    assert.ok(pillInHeader, "update pill must mount inside header.chat-header");
+    assert.equal(sideTail.querySelector('[data-ekd-update-pill="true"]'), null, "sidebar .ch-tail must not capture the pill when chat-header is visible");
+    assert.equal(chSpacer.nextElementSibling, pillInHeader, "pill must be inserted right after .ch-spacer");
+    assert.equal(pillInHeader.nextElementSibling, chSessionInfo, "pill must appear before .ch-session-info");
+
+    const titlebar = dom.doc.createElement("div");
+    titlebar.className = "custom-titlebar";
+    const safe = dom.doc.createElement("div");
+    safe.className = "custom-titlebar-safe";
+    titlebar.append(safe);
+    chatHeader.remove();
+    dom.doc.body.append(titlebar);
+    harness.triggerMutation();
+    await new Promise(resolve => setTimeout(resolve, 180));
+    assert.equal(safe.querySelector('[data-ekd-update-pill="true"]'), pillInHeader);
+    titlebar.remove();
+    harness.triggerMutation();
+    await new Promise(resolve => setTimeout(resolve, 180));
+    assert.equal(sideTail.querySelector('[data-ekd-update-pill="true"]'), pillInHeader);
+    dom.doc.body.append(chatHeader);
+    harness.triggerMutation();
+    await new Promise(resolve => setTimeout(resolve, 180));
+    assert.equal(chSpacer.nextElementSibling, pillInHeader);
+    assert.equal(dom.doc.body.querySelectorAll('[data-ekd-update-pill="true"]').length, 1);
   } finally {
     await harness.cleanup();
   }

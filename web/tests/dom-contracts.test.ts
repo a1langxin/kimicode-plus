@@ -4,7 +4,6 @@ import { readFileSync } from "node:fs";
 import {
   createDOMContractState,
   evaluateDOMContracts,
-  findChatHeaderTail,
   findOfficialSettingsPanel,
   findOfficialSettingsTab,
   findSidebarToggleButton,
@@ -15,9 +14,9 @@ import { createEntryMountManager, type EntryPlan, type SidebarNavPlan } from "..
 import {
   acquireSidebarCollapse,
   composerStyleProbe,
-  placeOfficialSection,
   syncSessionHeader,
 } from "../src/host/slot-engine.js";
+import { placeOfficialSection } from "../src/host/official-settings-plugins.js";
 import { FakeDocument, FakeElement } from "./helpers/fake-dom.js";
 
 const ICON = "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17Z";
@@ -306,41 +305,6 @@ test("settings fallbacks keep plugins null while the official panel is healthy",
   const { doc } = buildOfficialSnapshot({ includeSettings: true, activeTab: "plugins" });
   const evaluation = evaluateDOMContracts(doc as unknown as Document);
   assert.equal(resolveSettingsFallbacks(evaluation.probes).plugins, null);
-});
-
-test("findChatHeaderTail prefers the chat header and falls back to a loose .ch-tail", () => {
-  const loose = new FakeDocument();
-  const side = loose.createElement("div");
-  side.className = "side";
-  const strayTail = loose.createElement("div");
-  strayTail.className = "ch-tail";
-  side.append(strayTail);
-  loose.body.append(side);
-  assert.equal(findChatHeaderTail(loose as unknown as Document), strayTail, "querySelector fallback covers a loose .ch-tail");
-
-  const headed = new FakeDocument();
-  const header = headed.createElement("header");
-  header.className = "chat-header";
-  const tail = headed.createElement("div");
-  tail.className = "ch-tail";
-  header.append(tail);
-  headed.body.append(header);
-  assert.equal(findChatHeaderTail(headed as unknown as Document), tail, "header.chat-header .ch-tail wins");
-
-  const chat = new FakeDocument();
-  const chatRoot = chat.createElement("div");
-  chatRoot.className = "chat";
-  const chatTail = chat.createElement("div");
-  chatTail.className = "ch-tail";
-  chatRoot.append(chatTail);
-  chat.body.append(chatRoot);
-  assert.equal(findChatHeaderTail(chat as unknown as Document), chatTail, ".ch .ch-tail covers hosts without a chat header");
-
-  const empty = new FakeDocument();
-  const unrelated = empty.createElement("div");
-  unrelated.className = "side-footer";
-  empty.body.append(unrelated);
-  assert.equal(findChatHeaderTail(empty as unknown as Document), null);
 });
 
 test("missing native composer radius reports a style fallback without gating the pane", () => {

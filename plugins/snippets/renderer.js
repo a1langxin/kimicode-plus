@@ -342,52 +342,183 @@ async function insertIntoComposer(doc, text, { composer, anchorEl, target, selec
   }
 }
 
-// plugins/snippets-src/src/services/chunk-store.js
-var STORAGE_BUDGET = 28 * 1024;
-var encoder = new TextEncoder();
+// plugins/build/shared/storage.js
 function same(a, b) {
   if (a === b) return true;
   if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
   const keys = Object.keys(a);
   return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && same(a[key], b[key]));
 }
+function isUnsupportedCas(error) {
+  const code = error?.code;
+  const status = Number(error?.status || error?.statusCode);
+  return code === "PLUGIN_STORAGE_UNAVAILABLE" || code === "PLUGIN_ACTION_UNKNOWN" || status === 404 || status === 501;
+}
+async function updateStoredValue(storage, key, update, { fallback, attempts = 8 } = {}) {
+  if (!storage?.set) throw new Error("存储不可用");
+  if (typeof storage.compareAndSet !== "function") {
+    const current = fallback === void 0 ? await storage.get(key) : fallback;
+    const next = await update(current, 0);
+    await storage.set(key, next);
+    return next;
+  }
+  let expected = await storage.get(key);
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const next = await update(expected, attempt);
+    try {
+      const result = await storage.compareAndSet(key, expected, next);
+      if (result?.swapped) return next;
+      if (result?.found === false) expected = void 0;
+      else if (Object.hasOwn(result ?? {}, "current")) expected = result.current;
+      else expected = await storage.get(key);
+    } catch (error) {
+      if (!isUnsupportedCas(error)) throw error;
+      await storage.set(key, next);
+      return next;
+    }
+  }
+  throw new Error("多个窗口正在同时更新，请稍后重试");
+}
+
+// plugins/snippets-src/src/services/chunk-store.js
+var STORAGE_BUDGET = 28 * 1024;
+var INDEX_ATTEMPTS = 12;
+var LOCK_TTL_MS = 5e3;
+var LOCK_WAIT_MS = 5500;
+var encoder = new TextEncoder();
+var delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function assertFits(value, label) {
   if (encoder.encode(JSON.stringify(value)).byteLength >= STORAGE_BUDGET) {
     throw new Error(`${label}超出 28 KiB 存储预算，请缩短内容后重试`);
   }
 }
-function itemKey(base, id, slot) {
+function componentOf(id) {
   const component = id.replace(/[%:\u0000\r\n\uD800-\uDFFF]/gu, (char) => `%${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
-  const key = `${base}:item:${component}:${slot}`;
-  if (encoder.encode(key).length <= 200) return key;
+  if (encoder.encode(component).length <= 190) return component;
   let hash = 0xcbf29ce484222325n;
   for (const byte of encoder.encode(component)) hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
-  return `${base}:item:%${hash.toString(16).padStart(16, "0")}:${slot}`;
+  return `%${hash.toString(16).padStart(16, "0")}`;
+}
+function itemKey(base, id, slot) {
+  return `${base}:item:${componentOf(id)}:${slot}`;
 }
 var legacyItemKey = (base, id) => `${base}:${String(id).replace(/[\s:]+/g, "-")}`;
+var lockKeyFor = (base) => `${base}:lock`;
+function conflict(label, id) {
+  return Object.assign(new Error(`${label}「${id}」已在其他窗口更新，请重新加载后重试`), { storageNeedsReload: true });
+}
+function mergeItem(baseItem, localItem, remoteItem, label, id) {
+  const plain = (value) => value && typeof value === "object" && !Array.isArray(value);
+  if (!plain(baseItem) || !plain(localItem) || !plain(remoteItem)) throw conflict(label, id);
+  const merged = { ...remoteItem };
+  const keys = /* @__PURE__ */ new Set([...Object.keys(baseItem), ...Object.keys(localItem), ...Object.keys(remoteItem)]);
+  for (const key of keys) {
+    const inBase = Object.hasOwn(baseItem, key);
+    const inLocal = Object.hasOwn(localItem, key);
+    const inRemote = Object.hasOwn(remoteItem, key);
+    const localChanged = inBase !== inLocal || inBase && !same(localItem[key], baseItem[key]);
+    if (!localChanged) continue;
+    const remoteChanged = inBase !== inRemote || inBase && !same(remoteItem[key], baseItem[key]);
+    if (!remoteChanged) {
+      if (inLocal) merged[key] = localItem[key];
+      else delete merged[key];
+      continue;
+    }
+    if (!inLocal && !inRemote) continue;
+    if (inLocal && inRemote && same(localItem[key], remoteItem[key])) {
+      merged[key] = remoteItem[key];
+      continue;
+    }
+    throw conflict(label, id);
+  }
+  return merged;
+}
+function mergeCollections(baseItems, desired, remoteItems, label) {
+  const local = /* @__PURE__ */ new Map();
+  for (const item of desired) {
+    const id = item?.id;
+    if (!id || typeof id !== "string" || local.has(id)) throw new Error(`${label} ID 无效或重复`);
+    local.set(id, item);
+  }
+  const merged = /* @__PURE__ */ new Map();
+  for (const [id, baseItem] of baseItems) {
+    const inLocal = local.has(id);
+    const inRemote = remoteItems.has(id);
+    if (!inLocal) {
+      if (inRemote && !same(remoteItems.get(id), baseItem)) throw conflict(label, id);
+      continue;
+    }
+    const localItem = local.get(id);
+    const localChanged = !same(localItem, baseItem);
+    if (!inRemote) {
+      if (localChanged) throw conflict(label, id);
+      continue;
+    }
+    const remoteItem = remoteItems.get(id);
+    if (!localChanged) merged.set(id, remoteItem);
+    else if (same(remoteItem, baseItem)) merged.set(id, localItem);
+    else merged.set(id, mergeItem(baseItem, localItem, remoteItem, label, id));
+  }
+  for (const [id, localItem] of local) {
+    if (baseItems.has(id)) continue;
+    if (remoteItems.has(id)) {
+      const remoteItem = remoteItems.get(id);
+      if (!same(localItem, remoteItem)) throw conflict(label, id);
+      merged.set(id, remoteItem);
+    } else {
+      merged.set(id, localItem);
+    }
+  }
+  for (const [id, remoteItem] of remoteItems) {
+    if (!baseItems.has(id) && !local.has(id)) merged.set(id, remoteItem);
+  }
+  const desiredIds = [...local.keys()];
+  if (same([...remoteItems.values()], [...baseItems.values()])) {
+    return desiredIds.filter((id) => merged.has(id)).map((id) => merged.get(id));
+  }
+  const ordered = [...remoteItems.keys()].filter((id) => merged.has(id));
+  const included = new Set(ordered);
+  for (let index = 0; index < desiredIds.length; index += 1) {
+    const id = desiredIds[index];
+    if (baseItems.has(id) || included.has(id) || !merged.has(id)) continue;
+    let insertAt = ordered.length;
+    for (let nextIndex = index + 1; nextIndex < desiredIds.length; nextIndex += 1) {
+      const found = ordered.indexOf(desiredIds[nextIndex]);
+      if (found >= 0) {
+        insertAt = found;
+        break;
+      }
+    }
+    ordered.splice(insertAt, 0, id);
+    included.add(id);
+  }
+  for (const id of merged.keys()) if (!included.has(id)) ordered.push(id);
+  return ordered.map((id) => merged.get(id));
+}
 function createItemShardStore(storage, { indexKey, legacyKey, label = "条目" }) {
   let queue = Promise.resolve();
   let records = null;
-  let indexed = false;
+  let baseItems = /* @__PURE__ */ new Map();
   let oldKeys = /* @__PURE__ */ new Set();
-  let index = null;
+  const lockKey = lockKeyFor(indexKey);
   const serialize = (job) => {
     const result = queue.then(job);
     queue = result.catch(() => {
     });
     return result;
   };
-  async function removeKeys(keys) {
+  async function removeKeys(keys, renew) {
     if (typeof storage?.delete !== "function") return;
     for (const key of keys) {
       try {
+        await renew?.();
         await storage.delete(key);
       } catch {
+        return;
       }
     }
   }
-  async function read() {
-    const [saved, legacy] = await Promise.all([storage?.get?.(indexKey), storage?.get?.(legacyKey)]);
+  async function decode(saved, legacy, retries = 3) {
     const keys = Array.isArray(saved?.keys) ? saved.keys : Array.isArray(saved?.ids) ? saved.ids : [];
     const loaded = /* @__PURE__ */ new Map();
     const stale = /* @__PURE__ */ new Set();
@@ -402,7 +533,13 @@ function createItemShardStore(storage, { indexKey, legacyKey, label = "条目" }
         const slot = saved.slots[i];
         const key = itemKey(indexKey, id, slot);
         const item = await storage.get(key);
-        if (item?.id !== id) throw new Error(`${label}分片未能完整读取`);
+        if (item?.id !== id) {
+          if (retries > 0) {
+            const latest = await storage.get(indexKey);
+            if (!same(latest, saved)) return decode(latest, void 0, retries - 1);
+          }
+          throw new Error(`${label}分片未能完整读取`);
+        }
         loaded.set(id, { item, slot });
         items.push(item);
       }
@@ -415,7 +552,13 @@ function createItemShardStore(storage, { indexKey, legacyKey, label = "条目" }
         stale.add(key);
         const item = (genKey ? await storage?.get?.(genKey) : null) ?? await storage?.get?.(key);
         if (!item || typeof item !== "object") {
-          if (saved?.initialized) throw new Error(`${label}旧分片未能完整读取`);
+          if (saved?.initialized) {
+            if (retries > 0) {
+              const latest = await storage.get(indexKey);
+              if (!same(latest, saved)) return decode(latest, void 0, retries - 1);
+            }
+            throw new Error(`${label}旧分片未能完整读取`);
+          }
           continue;
         }
         const stableId = String(item.id ?? id);
@@ -433,56 +576,65 @@ function createItemShardStore(storage, { indexKey, legacyKey, label = "条目" }
         const legacyPrefix = `${indexKey}:`;
         const listed = await storage.list(legacyPrefix);
         for (const key of Array.isArray(listed) ? listed : listed?.keys ?? []) {
-          if (typeof key === "string" && key.startsWith(legacyPrefix) && !key.startsWith(`${indexKey}:item:`)) stale.add(key);
+          if (typeof key === "string" && key.startsWith(legacyPrefix) && !key.startsWith(`${indexKey}:item:`) && key !== lockKey) stale.add(key);
         }
       } catch {
       }
     }
-    records = loaded;
-    oldKeys = stale;
-    indexed = isCurrent;
-    index = isCurrent ? saved : null;
-    return { items, exists: saved != null || legacy != null, needsMigration: !isCurrent && (saved != null || legacy != null) };
+    return { items, records: loaded, stale, isCurrent, exists: saved != null || legacy != null, needsMigration: !isCurrent && (saved != null || legacy != null) };
   }
-  async function persist(items, { verify = false } = {}) {
-    if (!records) throw new Error(`${label}库尚未读取`);
-    if (!storage?.set) throw new Error(`${label}存储不可用`);
-    const next = /* @__PURE__ */ new Map();
-    const dirty = [];
-    const obsolete = new Set(oldKeys);
-    const owners = new Map([...records.keys()].map((id) => [itemKey(indexKey, id, "0"), id]));
-    for (const item of items) {
-      const id = item.id;
-      if (!id || typeof id !== "string" || next.has(id)) throw new Error(`${label} ID 无效或重复`);
-      const slotKey = itemKey(indexKey, id, "0");
-      if (owners.has(slotKey) && owners.get(slotKey) !== id) throw new Error(`${label}分片键冲突`);
-      owners.set(slotKey, id);
-      const previous = records.get(id);
-      if (previous && same(previous.item, item)) {
-        next.set(id, previous);
+  async function withStoreLock(run) {
+    if (typeof storage?.compareAndSet !== "function" || !storage?.get) return run(null);
+    const owner = `snippets-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    const deadline = Date.now() + LOCK_WAIT_MS;
+    while (true) {
+      if (Date.now() >= deadline) throw new Error(`${label}存储正被其他窗口更新，请稍后重试`);
+      const current = await storage.get(lockKey);
+      if (current && current.owner !== owner && Number(current.expiresAt) > Date.now()) {
+        await delay(5);
         continue;
       }
-      assertFits(item, label);
-      const slot = previous?.slot === "0" ? "1" : "0";
-      dirty.push([itemKey(indexKey, id, slot), item]);
-      next.set(id, { item, slot });
-      if (previous) obsolete.add(itemKey(indexKey, id, previous.slot));
+      let token2 = { owner, expiresAt: Date.now() + LOCK_TTL_MS };
+      let result;
+      try {
+        result = await storage.compareAndSet(lockKey, current, token2);
+      } catch (error) {
+        if (!isUnsupportedCas(error)) throw error;
+        return run(null);
+      }
+      if (!result?.swapped) {
+        await delay(5);
+        continue;
+      }
+      try {
+        return await run(async () => {
+          if (token2.expiresAt - Date.now() > LOCK_TTL_MS / 2) return;
+          const next = { owner, expiresAt: Date.now() + LOCK_TTL_MS };
+          if (!(await storage.compareAndSet(lockKey, token2, next))?.swapped) {
+            throw Object.assign(new Error(`${label}写入锁已转移，请重新加载`), { storageNeedsReload: true });
+          }
+          token2 = next;
+        });
+      } finally {
+        try {
+          await storage.compareAndSet(lockKey, token2, null);
+        } catch {
+        }
+      }
     }
-    for (const [id, previous] of records) {
-      if (!next.has(id)) obsolete.add(itemKey(indexKey, id, previous.slot));
-    }
-    const nextIndex = { v: 3, initialized: true, keys: [...next.keys()], slots: [...next.values()].map((record) => record.slot).join("") };
-    assertFits(nextIndex, `${label}索引`);
-    if (dirty.length === 0 && indexed && same(index, nextIndex)) {
-      await removeKeys(obsolete);
-      oldKeys.clear();
-      return;
-    }
-    for (const [key, item] of dirty) {
-      await storage.set(key, item);
-      if (verify && !same(await storage.get(key), item)) throw new Error(`${label}迁移分片读回不一致`);
-    }
+  }
+  async function read() {
+    const [saved, legacy] = await Promise.all([storage?.get?.(indexKey), storage?.get?.(legacyKey)]);
+    const decoded = await decode(saved, legacy);
+    records = decoded.records;
+    baseItems = new Map(decoded.items.map((item) => [item.id, item]));
+    oldKeys = decoded.stale;
+    return { items: decoded.items, exists: decoded.exists, needsMigration: decoded.needsMigration };
+  }
+  async function commitIndex(saved, nextIndex, renew) {
+    await renew?.();
     try {
+      if (renew) return (await storage.compareAndSet(indexKey, saved, nextIndex))?.swapped;
       await storage.set(indexKey, nextIndex);
     } catch (writeError) {
       let confirmed;
@@ -494,11 +646,68 @@ function createItemShardStore(storage, { indexKey, legacyKey, label = "条目" }
       }
       if (!same(confirmed, nextIndex)) throw writeError;
     }
-    records = next;
-    indexed = true;
-    index = nextIndex;
-    oldKeys.clear();
-    await removeKeys(obsolete);
+    return true;
+  }
+  async function persist(items, { verify = false } = {}) {
+    if (!records) throw new Error(`${label}库尚未读取`);
+    if (!storage?.set) throw new Error(`${label}存储不可用`);
+    return withStoreLock(async (renew) => {
+      for (let attempt = 0; attempt < INDEX_ATTEMPTS; attempt += 1) {
+        const saved = await storage.get(indexKey);
+        const legacy = saved == null ? await storage.get(legacyKey) : void 0;
+        const remote = await decode(saved, legacy);
+        const remoteItems = new Map(remote.items.map((item) => [item.id, item]));
+        const merged = mergeCollections(baseItems, items, remoteItems, label);
+        const mergedMap = new Map(merged.map((item) => [item.id, item]));
+        const next = /* @__PURE__ */ new Map();
+        const dirty = [];
+        const obsolete = /* @__PURE__ */ new Set([...oldKeys, ...remote.stale]);
+        const owners = new Map([...remoteItems.keys()].map((id) => [itemKey(indexKey, id, "0"), id]));
+        for (const item of merged) {
+          const id = item.id;
+          const previous = remote.records.get(id);
+          if (previous && same(previous.item, item)) {
+            next.set(id, previous);
+            continue;
+          }
+          assertFits(item, label);
+          const ownerKey = itemKey(indexKey, id, "0");
+          if (owners.has(ownerKey) && owners.get(ownerKey) !== id) throw new Error(`${label}分片键冲突`);
+          owners.set(ownerKey, id);
+          const slot = previous?.slot === "0" ? "1" : "0";
+          dirty.push([itemKey(indexKey, id, slot), item]);
+          next.set(id, { item, slot });
+          if (previous) obsolete.add(itemKey(indexKey, id, previous.slot));
+        }
+        for (const [id, previous] of remote.records) {
+          if (!next.has(id)) obsolete.add(itemKey(indexKey, id, previous.slot));
+        }
+        const nextIndex = { v: 3, initialized: true, keys: [...next.keys()], slots: [...next.values()].map((record) => record.slot).join("") };
+        assertFits(nextIndex, `${label}索引`);
+        const activeKeys = new Set(nextIndex.keys.map((id, i) => itemKey(indexKey, id, nextIndex.slots[i])));
+        const cleanupKeys = [...obsolete].filter((key) => !activeKeys.has(key));
+        if (same(saved, nextIndex)) {
+          records = next;
+          baseItems = mergedMap;
+          oldKeys.clear();
+          await removeKeys(cleanupKeys, renew);
+          return merged;
+        }
+        for (const [key, item] of dirty) {
+          await renew?.();
+          oldKeys.add(key);
+          await storage.set(key, item);
+          if (verify && !same(await storage.get(key), item)) throw new Error(`${label}迁移分片读回不一致`);
+        }
+        if (!await commitIndex(saved, nextIndex, renew)) continue;
+        records = next;
+        baseItems = mergedMap;
+        oldKeys.clear();
+        await removeKeys(cleanupKeys, renew);
+        return merged;
+      }
+      throw new Error(`${label}索引正被其他窗口更新，请重试`);
+    });
   }
   return {
     read: () => serialize(read),
@@ -523,9 +732,13 @@ function createPrefs(storage) {
       return committed;
     },
     async persist(patch) {
-      const next = mergePrefs(committed, patch);
-      await storage?.set?.(KEY, next);
-      committed = next;
+      const saved = await updateStoredValue(
+        storage,
+        KEY,
+        (current) => mergePrefs(mergePrefs(committed, current), patch),
+        { fallback: committed }
+      );
+      committed = mergePrefs(committed, saved);
       return committed;
     },
     current: () => committed
@@ -537,11 +750,9 @@ var SECRET_MASK = "[REDACTED]";
 var PATH_MASK = "[PATH]";
 var roots = "Users|Volumes|private|home|var|opt|etc|srv|mnt|media|tmp|workspace|root|data|app|Library|Applications|proc|run";
 var protocols = "https?|postgres(?:ql)?|mysql|rediss?|mongodb(?:\\+srv)?|amqps?|mssql|ftps?|sftp";
-var starts = new RegExp(String.raw`(?<![\p{L}\p{N}_./\\~@-])(?:[a-z][a-z\d+.-]*://|/(?:${roots})(?=/|\s|$|[\x22'\x60),;:])|[a-z]:[\\/]|\\\\(?=[^\\\s])|//(?=[^/\s]+/)|~[\w.-]*/|\.\.?[\\/]|(?:[\w-]+\.)+(?:localhost|local|lan|internal|corp)\b(?![\w-]|\.[\w-])|localhost\b|(?:\d{1,3}\.){3}\d{1,3}\b|\[(?:[a-f\d]*:){2,}[a-f\d:.]+\]|(?:[a-f\d]{0,4}:){2,}[a-f\d:.]+)`, "giu");
+var starts = new RegExp(String.raw`(?<![\p{L}\p{N}_./\\~@-])(?:[a-z][a-z\d+.-]*://|\\\\\?\\(?=[^\\/\s])|//\?/(?=[^/\s])|/(?:${roots})(?=/|\s|$|[\x22'\x60),;:])|[a-z]:[\\/]|\\\\(?=[^\\\s])|//(?=[^/\s]+/)|~[\w.-]*/|\.\.?[\\/]|(?:[\w-]+\.)+(?:localhost|local|lan|internal|corp)\b(?![\w-]|\.[\w-])|localhost\b|(?:\d{1,3}\.){3}\d{1,3}\b|\[(?:[a-f\d]*:){2,}[a-f\d:.]+\]|(?:[a-f\d]{0,4}:){2,}[a-f\d:.]+)`, "giu");
 var isUrlStart = /^[a-z][a-z\d+.-]*:\/\//i;
 var isIp4 = /^(?:\d{1,3}\.){3}\d{1,3}$/;
-var isFileEnd = /(?:^|[/\\])(?:[^/\\]+\.[\w-]{1,20}|\.[\w-]+)$/u;
-var hardPathEnd = /[\r\n\t"'`<>|,;!?，。；！？、）】》]/u;
 function isInternalIpv4(host) {
   if (!isIp4.test(host)) return false;
   const [a, b, c, d] = host.split(".").map(Number);
@@ -568,26 +779,174 @@ function isInternalHost(input) {
 }
 var NATURAL_STOPWORDS = /^(?:and|or|to|for|in|on|with|from|then|is|are|was|were|be|been|as|at|by|of|the|a|an|that|this|these|those|not|but|if|when|while|after|before|into|onto|about|run|check|see|inspect|open|edit|read|write|now|here|there|please|should|must|can|will)$/i;
 var CJK_CHAR = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
-function shouldContinuePathAcrossSpace(source, start, end, limit) {
-  if (end > start && source[end - 1] === "\\") return true;
-  const rest = source.slice(end + 1, limit);
-  if (!rest || /^[ \t]*$/.test(rest)) return false;
+var CJK_STOPWORDS = /^(?:这|那|并|后|和|与|及|或|再|中|里|内|到|在|把|将|给|向|从|对|为|是|有|无|都|也|还|就|才|只|已|未|不|没|的|时)$/u;
+var CJK_ACTIONS = "检查|查看|修改|打开|读取|写入|输出|执行|运行|处理|保存|删除|继续|说明";
+var CJK_CLAUSE_PREFIX = new RegExp(
+  `^(?:这个|这些|这里|这种|这条|这份|这次|这边|那个|那些|那里|那样|并且|并(?:${CJK_ACTIONS}|将|把|在|对|向|从|做|完成|验证|确认|保留|清理|忽略|跳过|禁止|加入|添加|返回|标记|替换|合并|拆分)|(?:和|与|及|或)(?:${CJK_ACTIONS}|文档|文件|目录|其他|相关|原有|已有|对应|配置|参数|代码|内容|日志|路径|这个|那个|的)|或者|以及|然后|接着|同时|另外|此外|最后|首先|目前|之后|后面|以后|后来|因为|为了|由于|如果|那么|不过|但是|然而|虽然|即使|只要|只有|除非|后(?:续|继续|面|来|处理|检查|查看|修改|打开|读取|输出|执行|会|将|再|的))`,
+  "u"
+);
+var CJK_PROSE_PREFIX = new RegExp(
+  `^(?:查看|检查|修改|打开|读取|写入|输出|执行|运行|处理|保存|删除|继续|确认|验证|启动|停止|复制|移动|安装|卸载|压缩|解压|重命名|创建|完成|生成|显示|发现|看到|获取|得到|导致|造成|引起|出现|使用|采用|调用|允许|禁用|保留|清理|忽略|跳过|禁止|返回|中的|里有|里的|里面|目录|用于|用来|是否|可以|不能|不会|没有|已经|正在|将会|需要|应该|包含|包括|有(?:错误|问题|异常|变化|修改|更新|说明|如下|以下|一个|一些|几个|待|可能|需要|必要|帮助|关)|无(?:法|需|内容|错误|问题|异常|变化|说明|论)|是(?:否|的|一个|一种|因为|为了|指|对|由|用于|需要|正常|错误|什么)|不(?:能|会|要|是|再|支持|允许|需要|包含|存在|影响|改变|建议|正确|一致|完整|可用)|再(?:${CJK_ACTIONS}|看|试|做)|的)`,
+  "u"
+);
+function isProseWord(word) {
+  return NATURAL_STOPWORDS.test(word) || CJK_STOPWORDS.test(word) || CJK_PROSE_PREFIX.test(word);
+}
+var MAX_PATH_COMPONENT = 255;
+var groupEnd = /[\r\n\t"'`<>|】》]/u;
+var squareBracket = /[\[\]]/u;
+var pathDelimiters = /[,;!?，。；！？、）]/u;
+var pathLineEnd = new RegExp(`${groupEnd.source}|${pathDelimiters.source}`, "u");
+var clauseJoin = /[:：…—–]/u;
+var logDirective = /^(?:(?:please +)?(?:see|check|inspect|read|view|refer +to) +(?:the +)?(?:logs?|output|errors?|[\w.-]+\.(?:log|txt))(?=$|[ .:：,，;；)）])|(?:详见|参见|请(?:先|再)?(?:查看|检查|查阅|阅读|打开|参考))(?=$|[ :：]|日志|报告))/iu;
+var resultClause = /^(?:(?:tests?|checks?|build|compilation|validation|verification)(?: +(?:has|have))? +(?:failed|passed|succeeded|completed|timed +out)|(?:测试|单元测试|集成测试|回归测试|检查|构建|验证|编译)(?:已|全部)?(?:失败|成功|通过|完成|超时))(?=$|[ :：,，;；!?！？。…—–]|\.(?= |$))/iu;
+var chineseCause = new RegExp("^(?:(?:无法|未能|不能)\\p{Script=Han}+|\\p{Script=Han}+(?:失败|出错|异常))[:：] *(?:错误|异常|缺少|缺失|找不到|未找到|未配置|不存在|原因|日志|详情)", "u");
+var commandOutput = new RegExp(`^(?:${CJK_ACTIONS}) +[\\w][\\w.-]*(?: +\\S+)* +(?:输出|写入|保存(?:到|至)?|生成|重定向(?:到|至)?)$`, "u");
+var chineseAction = new RegExp(`^(?:${CJK_ACTIONS})$`, "u");
+var followupAction = new RegExp(`^ +(?:后(?:再|继续)|之后|然后|接着|随后)(?:再|继续)?(?:${CJK_ACTIONS})`, "u");
+var pathSeparators = /[/\\]/u;
+var pathParentheses = { "(": ")", "（": "）" };
+var argumentStart = /^(?:--[\w-]|&&|\{|[\w.-]+ *=)/u;
+var numericValue = /^[+-]?(?:\d+(?:\.\d+)+|\.\d+)(?:e[+-]?\d+|[\p{L}%µ°][\p{L}\d-]*)?$/iu;
+var fileSuffix = /\.[\w-]{1,20}$/u;
+var extendedPathPrefix = /^(?:\\\\\?\\|\/\/\?\/)/u;
+var homeOrSharePrefix = /^(?:[a-z]:[\\/]Users[\\/][^\\/]+[\\/]|\/(?:Users|home)\/[^/]+\/|(?:\\\\|\/\/|UNC\\)[^\\/]+[\\/])$/iu;
+var bareDirectoryName = new RegExp("^(?:[a-z]{3,} [a-z]{3,}|[A-Z][a-z]+ [A-Z][a-z]+|\\p{Script=Han}{2,} \\p{Script=Han}{2,})$", "u");
+function hasFileSuffix(word) {
+  const name = word.replace(/[.:]+$/u, "");
+  return fileSuffix.test(name) && !numericValue.test(name);
+}
+function isChineseFileReference(before, file, after) {
+  const lead = before.trimEnd();
+  return chineseCause.test(lead) || commandOutput.test(lead) || /^[\w.-]+$/u.test(file) && chineseAction.test(lead) && followupAction.test(after);
+}
+function skipPathSpaces(source, offset, limit) {
+  while (offset < limit && source[offset] === " ") offset++;
+  return offset;
+}
+function baselineSpaceEvidence(source, segmentStart, end, limit) {
+  const componentEnd = Math.min(limit, segmentStart + MAX_PATH_COMPONENT);
+  const rest = source.slice(end + 1, Math.min(limit, componentEnd + 1));
   if (/^\s*(?:--[\w-]|&&|\|\||[\x22'\x60]|\[|\{|[\w.-]+\s*[:=])/.test(rest)) return false;
-  const lineRest = rest.split(/[\r\n\t"'`<>|,;!?，。；！？、）】》]/u, 1)[0];
-  if (!lineRest || CJK_CHAR.test(lineRest[0])) return false;
-  const beforeSpace = source.slice(start, end);
-  if (isFileEnd.test(beforeSpace)) {
-    return /^[^\s/\\]+(?:[ \t]+[^\s/\\]+){0,2}[/\\]/u.test(lineRest) && !NATURAL_STOPWORDS.test(lineRest.match(/^([^\s/\\]+)/u)?.[1] || "");
+  const line = rest.split(pathLineEnd, 1)[0];
+  const first = /^[^\s/\\]+/u.exec(line)?.[0];
+  if (!first || CJK_CHAR.test(line[0]) || NATURAL_STOPWORDS.test(first)) return false;
+  if (fileSuffix.test(source.slice(segmentStart, end))) return /^[^\s/\\]+(?:[ \t]+[^\s/\\]+){0,2}[/\\]/u.test(line);
+  if (CJK_CHAR.test(first)) return false;
+  if (/^[^\s/\\]+[/\\]/u.test(line)) return true;
+  const file = /^[^\s/\\]+\.[\w-]{1,12}(?=$|[\s.,:;)])/u.exec(line)?.[0];
+  if (file && end + 1 + file.length <= componentEnd) return true;
+  const second = /^[^\s/\\]+[ \t]+([^\s/\\]+)[/\\]/u.exec(line)?.[1];
+  return Boolean(second && !NATURAL_STOPWORDS.test(second) && !CJK_CHAR.test(second));
+}
+function pathGroupEnd(source, start, limit) {
+  const closing = [pathParentheses[source[start]]];
+  const scanLimit = Math.min(limit, start + MAX_PATH_COMPONENT);
+  for (let offset = start + 1; offset < scanLimit; offset++) {
+    const char = source[offset];
+    if (char === closing[closing.length - 1]) {
+      closing.pop();
+      if (!closing.length) return offset + 1;
+    } else if (pathParentheses[char]) {
+      closing.push(pathParentheses[char]);
+    } else if (char === ")" || char === "）" || groupEnd.test(char) || squareBracket.test(char) || pathSeparators.test(char)) {
+      break;
+    }
   }
-  const nextWord = lineRest.match(/^([^\s/\\]+)/u)?.[1] || "";
-  if (!nextWord || NATURAL_STOPWORDS.test(nextWord) || CJK_CHAR.test(nextWord)) return false;
-  if (/^[^\s/\\]+[/\\]/u.test(lineRest)) return true;
-  if (/^[^\s/\\]+\.[\w-]{1,12}(?=$|[\s.,:;)])/u.test(lineRest)) return true;
-  if (/^[^\s/\\]+[ \t]+[^\s/\\]+[/\\]/u.test(lineRest)) {
-    const secondWord = lineRest.slice(nextWord.length).trimStart().match(/^([^\s/\\]+)/u)?.[1] || "";
-    if (secondWord && !NATURAL_STOPWORDS.test(secondWord) && !CJK_CHAR.test(secondWord)) return true;
+  return start;
+}
+function scanPathWord(source, start, limit, depth, mode) {
+  let end = start;
+  let outerClose;
+  while (end < limit) {
+    const char = source[end];
+    if (char === " " || pathSeparators.test(char) || pathLineEnd.test(char) || squareBracket.test(char)) break;
+    if (mode === "speculative" && clauseJoin.test(char) && logDirective.test(source.slice(end + 1, limit).trimStart())) break;
+    if (mode !== "baseline" && pathParentheses[char]) {
+      const next = pathGroupEnd(source, end, limit);
+      if (next > end) {
+        end = next;
+        continue;
+      }
+    }
+    if (char === "(") {
+      if (mode === "speculative" && end === start && !depth) break;
+      if (mode === "baseline" && source[end - 1] === " " && !/^\([^()\r\n]+\)(?:[/\\]|\.[\w-])/u.test(source.slice(end, Math.min(limit, end + MAX_PATH_COMPONENT + 2)))) break;
+      depth++;
+    } else if (char === ")") {
+      if (depth) depth--;
+      else if (mode === "speculative") outerClose ??= end;
+      else break;
+    }
+    end++;
+  }
+  return { end, depth, outerClose };
+}
+function hasSlashPathEvidence(source, slash, depth, limit) {
+  const scanLimit = Math.min(limit, slash + MAX_PATH_COMPONENT + 2);
+  for (let offset = slash + 1; offset < scanLimit; ) {
+    const word = scanPathWord(source, offset, scanLimit, depth);
+    if (word.end === offset || word.end === scanLimit && scanLimit < limit) return false;
+    if (source[word.end] === "\\") return true;
+    if (source[word.end] !== "/") return hasFileSuffix(source.slice(offset, word.end));
+    offset = word.end + 1;
+    depth = word.depth;
   }
   return false;
+}
+function pathContinuation(source, start, segmentStart, end, depth, limit) {
+  const segment = source.slice(segmentStart, end);
+  const afterFile = !segment.endsWith(".") && hasFileSuffix(segment);
+  const componentEnd = Math.min(limit, segmentStart + MAX_PATH_COMPONENT);
+  const scanLimit = Math.min(limit, componentEnd + 1);
+  let span = { end, depth };
+  let firstWord;
+  let words = 0;
+  let hasCjk = false;
+  let hasProse = false;
+  let clauseBoundary = false;
+  let outerClose;
+  const proseStart = skipPathSpaces(source, end, scanLimit);
+  const result = resultClause.test(source.slice(proseStart, scanLimit));
+  while (span.end < scanLimit && source[span.end] === " ") {
+    const wordStart = skipPathSpaces(source, span.end, scanLimit);
+    const rest = source.slice(wordStart, scanLimit);
+    if (!rest || argumentStart.test(rest)) break;
+    if (logDirective.test(rest)) {
+      clauseBoundary = true;
+      break;
+    }
+    const candidate = scanPathWord(source, wordStart, scanLimit, span.depth, "speculative");
+    if (candidate.end === wordStart || candidate.end > componentEnd) break;
+    const word = source.slice(wordStart, candidate.end);
+    const next = source[candidate.end];
+    const file = outerClose === void 0 && !result && !afterFile && (candidate.outerClose === void 0 ? hasFileSuffix(word) : word.split(")").some(hasFileSuffix));
+    outerClose ??= candidate.outerClose;
+    const confirmed = outerClose === void 0 ? candidate : { end: outerClose, depth: 0 };
+    if (next === "\\") return confirmed;
+    if (file) {
+      if (next !== "/" && isChineseFileReference(source.slice(proseStart, wordStart), word, source.slice(candidate.end, scanLimit))) return null;
+      return confirmed;
+    }
+    if (CJK_CLAUSE_PREFIX.test(word)) {
+      clauseBoundary = true;
+      break;
+    }
+    hasCjk ||= CJK_CHAR.test(word);
+    hasProse ||= isProseWord(word);
+    if (next === "/") {
+      if ((result || source[segmentStart - 1] !== "/") && hasProse) return null;
+      if (!hasCjk || !afterFile && hasSlashPathEvidence(source, candidate.end, candidate.depth, limit)) return confirmed;
+      return null;
+    }
+    if (++words === 1) firstWord = word;
+    span = candidate;
+  }
+  if (afterFile || result || hasProse || words !== 1 || !bareDirectoryName.test(`${segment} ${firstWord}`)) return null;
+  if (!clauseBoundary && skipPathSpaces(source, span.end, scanLimit) !== source.length) return null;
+  const prefix = source.slice(start, segmentStart);
+  if (start !== 0 && source[start - 1] !== "\n" && !extendedPathPrefix.test(prefix)) return null;
+  return homeOrSharePrefix.test(prefix.replace(extendedPathPrefix, "")) ? span : null;
 }
 function urlEnd(source, offset) {
   let value = /^[^\s"'`<>|，。；！？、）】》]*/u.exec(source.slice(offset))[0];
@@ -596,6 +955,34 @@ function urlEnd(source, offset) {
     while (value.endsWith(close) && value.split(close).length > value.split(open).length) value = value.slice(0, -1);
   }
   return offset + value.length;
+}
+function scanLocalPath(source, start, offset, limit, mode) {
+  let end = offset;
+  let segmentStart = offset;
+  let depth = 0;
+  while (end < limit) {
+    const char = source[end];
+    if (pathSeparators.test(char)) {
+      segmentStart = ++end;
+      continue;
+    }
+    if (char === " ") {
+      if (mode === "baseline") {
+        if (source[end - 1] !== "\\" && !baselineSpaceEvidence(source, segmentStart, end, limit)) break;
+        end++;
+        continue;
+      }
+      if (source[end - 1] === "\\") {
+        end = skipPathSpaces(source, end, limit);
+        continue;
+      }
+    }
+    const span = char === " " ? pathContinuation(source, start, segmentStart, end, depth, limit) : scanPathWord(source, end, limit, depth, mode);
+    if (!span || span.end === end) break;
+    ({ end, depth } = span);
+    if (char === " " && source[end] !== " " && !pathSeparators.test(source[end])) break;
+  }
+  return end;
 }
 function localPathEnd(source, offset, start, nextCandidate) {
   const quote = source[start - 1];
@@ -610,22 +997,12 @@ function localPathEnd(source, offset, start, nextCandidate) {
       i += 1;
     }
   }
-  let end = offset;
-  let depth = 0;
+  let pathStart = extendedPathPrefix.test(source.slice(offset, offset + 4)) ? offset + 4 : offset;
+  pathStart += /^\/?[a-z]:[\\/]/iu.exec(source.slice(pathStart, pathStart + 4))?.[0].length ?? 0;
   const limit = nextCandidate > start && /\s/.test(source[nextCandidate - 1]) ? nextCandidate : source.length;
-  for (; end < limit; end++) {
-    const char = source[end];
-    if (hardPathEnd.test(char) || char === "[" || char === "]") break;
-    if (char === "(" && end > offset && source[end - 1] === " ") {
-      const suffix = source.slice(end);
-      if (!/^\([^()\r\n]+\)(?:[/\\]|\.[\w-])/u.test(suffix)) break;
-    }
-    if (char === "(") depth++;
-    if (char === ")" && depth-- === 0) break;
-    if (char !== " ") continue;
-    if (!shouldContinuePathAcrossSpace(source, start, end, limit)) break;
-  }
-  return start + source.slice(start, end).trimEnd().replace(/[.,:]+$/, "").length;
+  const baseline = scanLocalPath(source, start, pathStart, limit, "baseline");
+  const enhanced = scanLocalPath(source, start, pathStart, limit, "enhanced");
+  return start + source.slice(start, Math.max(baseline, enhanced)).trimEnd().replace(/[.,:]+$/, "").length;
 }
 function redactLocalPaths(input) {
   const source = String(input ?? "");
@@ -1061,11 +1438,11 @@ function createStore(ctx) {
     if (disposed) return;
     for (const listener of listeners) listener();
   }
-  function setTrackedTimeout(fn, delay) {
+  function setTrackedTimeout(fn, delay2) {
     const id = setTimeout(() => {
       activeTimers.delete(id);
       if (!disposed) fn();
-    }, delay);
+    }, delay2);
     activeTimers.add(id);
     return id;
   }
@@ -1094,14 +1471,16 @@ function createStore(ctx) {
         prefs.read()
       ]);
       if (disposed) return;
-      const prompts = normalizeSnippetStore(oldPrompts.exists ? { items: oldPrompts.items } : null).items;
-      const bookmarks = normalizeBookmarks(oldBookmarks.items, ctx.redact);
+      let prompts = normalizeSnippetStore(oldPrompts.exists ? { items: oldPrompts.items } : null).items;
+      let bookmarks = normalizeBookmarks(oldBookmarks.items, ctx.redact);
       Object.assign(state, loadedPrefs, { prompts, bookmarks });
       if (ctx.storage?.set) {
         if (!oldPrompts.exists || oldPrompts.needsMigration || JSON.stringify(oldPrompts.items) !== JSON.stringify(prompts)) {
-          await collections.prompts.persist(prompts, { verify: true });
+          prompts = await collections.prompts.persist(prompts, { verify: true }) ?? prompts;
         }
-        if (oldBookmarks.exists) await collections.bookmarks.persist(bookmarks, { verify: true });
+        if (oldBookmarks.exists) bookmarks = await collections.bookmarks.persist(bookmarks, { verify: true }) ?? bookmarks;
+        state.prompts = prompts;
+        state.bookmarks = bookmarks;
       }
     } catch {
       storageLoadFailed = true;
@@ -1131,7 +1510,11 @@ function createStore(ctx) {
       const next = mutator(previous);
       if (!Array.isArray(next)) return previous;
       try {
-        await collections[key].persist(next);
+        const saved = await collections[key].persist(next);
+        const committed = Array.isArray(saved) ? saved : next;
+        state[key] = committed;
+        notifyAll();
+        return committed;
       } catch (error) {
         if (error?.storageNeedsReload) {
           storageLoadFailed = true;
@@ -1140,9 +1523,6 @@ function createStore(ctx) {
         }
         throw error;
       }
-      state[key] = next;
-      notifyAll();
-      return next;
     });
   }
   function mutatePrefs(patch) {
@@ -1152,7 +1532,12 @@ function createStore(ctx) {
     notifyAll();
     return enqueue(async () => {
       try {
-        return await prefs.persist(patch);
+        const saved = await prefs.persist(patch);
+        if (revision === prefsRevision && saved) {
+          Object.assign(state, saved);
+          notifyAll();
+        }
+        return saved;
       } catch {
         if (revision === prefsRevision) {
           Object.assign(state, prefs.current());
@@ -1318,6 +1703,19 @@ function createStore(ctx) {
   };
 }
 
+// plugins/build/shared/dom.js
+function surfaceClasses(mapping, value) {
+  const classes = String(value);
+  const names = classes.split(/\s+/);
+  const shared = names.map((name) => Object.hasOwn(mapping, name) ? mapping[name] : "").filter(Boolean);
+  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
+    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
+    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
+    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
+  }
+  return shared.length ? classes + " " + shared.join(" ") : classes;
+}
+
 // plugins/snippets-src/src/ui/dom.js
 var SVG_NS = "http://www.w3.org/2000/svg";
 var BOOKMARK_ICON_PATH = "M6 3.75A1.75 1.75 0 0 1 7.75 2h8.5A1.75 1.75 0 0 1 18 3.75v17.2a.55.55 0 0 1-.88.44L12 17.48l-5.12 3.91a.55.55 0 0 1-.88-.44V3.75Z";
@@ -1415,20 +1813,10 @@ var SHARED_CLASSES = {
   "ekdp-snip-badge": "ekdp-kit-badge",
   "ekdp-snip-empty": "ekdp-p-empty"
 };
-function surfaceClasses(value) {
-  const classes = String(value);
-  const names = classes.split(/\s+/);
-  const shared = names.map((name) => Object.hasOwn(SHARED_CLASSES, name) ? SHARED_CLASSES[name] : "").filter(Boolean);
-  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
-    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
-    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
-    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
-  }
-  return shared.length ? classes + " " + shared.join(" ") : classes;
-}
+var surfaceClasses2 = (value) => surfaceClasses(SHARED_CLASSES, value);
 function el(doc, tag, className = "", text = "") {
   const node = doc.createElement(tag);
-  if (className) node.className = surfaceClasses(className);
+  if (className) node.className = surfaceClasses2(className);
   if (text !== "" && text !== void 0 && text !== null) {
     node.textContent = String(text);
   }

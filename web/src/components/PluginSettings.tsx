@@ -1,15 +1,20 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { api, ApiError, type KctMigrationReport, type KctMigrationResult, type MonitorMigrationResult, type PluginActivity, type PluginList, type PluginPreview, type PluginRecord, type PluginUpdateItem, type PluginUpdateStatus, type PluginUpstream } from "../api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, ApiError, type ExtBridgeActionResponse, type ExtBridgeState, type PluginActivity, type PluginList, type PluginPreview, type PluginRecord, type PluginUpdateItem, type PluginUpdateStatus } from "../api";
 import { pluginHostBridge, syncPluginHost } from "../plugin-runtime/host";
 import { readAddonFeatures, writeAddonFeatures, type AddonFeatures, type NativeHost } from "../native";
-import { Icon, type IconName } from "./Icon";
+import { Icon } from "./Icon";
 import { ActionButton, Badge, EmptyState, ErrorNotice, Field, InfoNote, Panel, SkeletonRows, StateBadge, Toggle } from "./ui";
 import { PluginCredentials } from "./PluginCredentials";
+import { PluginSettingsPanel } from "./PluginSettingsPanel";
+import { PluginLegalFiles, PluginUpstreamInfo, WindowsPluginReopen } from "./PluginLegalParts";
 import { AvailablePluginCard } from "./AvailablePluginCard";
 import { AgentGrantRepair } from "./AgentGrantRepair";
 import { PluginUpdateMenu } from "./PluginUpdateMenu";
+import { MonitorMigrationPanel } from "./MonitorMigrationPanel";
+import { KctMigrationPanel } from "./KctMigrationPanel";
+import { PluginModal } from "./PluginModal";
+import { capabilityLabel } from "./pluginCapabilityCopy";
 import { CapabilityPlatformNotes, CapabilityTitle, PluginGrantChoices } from "./PluginGrantChoices";
-import { requestWindowsReopen } from "./WindowsAttachStatus";
 import { PageError } from "./Surfaces";
 import { errorMessage, errorRecovery, useAction, useResource } from "../lib/useResource";
 import { fmtBytes, fmtDateTime, stateLabel, stateTone } from "../lib/format";
@@ -20,15 +25,17 @@ import {
   MULTI_SESSION_FEATURE_ID,
   OFFICIAL_EXTENSION_META,
   PLUGIN_CATEGORIES,
-  pluginSettingsCache,
-  resetPluginSettingsCache,
   resolveExtensionMeta,
   type CatalogCardItem,
   type PluginCategoryFilter,
   type PluginStatusFilter,
 } from "../lib/pluginCatalog";
+import { pluginSettingsCache, resetPluginSettingsCache } from "../lib/pluginSettingsCache";
+import { isBrowserExtSpotlightDismissed, markBrowserExtSpotlightDismissed } from "../lib/browserExtNotice";
+import { BROWSER_EXT_PLUGIN_ID, ExtBridgeSetupModal, formatExtBridgeSetupError, isExtBridgePlugin, isExtBridgeReady } from "./ExtBridgeSetupModal";
 import { collectPluginUpdateTargets, updatePluginsSequentially, type PluginUpdateBatchResult } from "../lib/pluginUpdates";
 
+export { capabilityLabel } from "./pluginCapabilityCopy";
 export {
   buildCatalogGroups,
   collectOfficialCatalogItems,
@@ -39,162 +46,7 @@ export {
   resetPluginSettingsCache,
   resolveExtensionMeta,
 };
-
-/** Capability copy in user language. A plugin page that shows `metrics:read` to a
- * non-developer is not explaining what the plugin will actually do. */
-const CAPABILITY_LABELS: Record<string, { title: string; detail: string }> = {
-  "metrics:read": { title: "读取缓存与用量指标", detail: "缓存命中、Token 速度、会话用量汇总；不含会话正文。" },
-  "sessions:read": { title: "读取会话列表与内容", detail: "可看到你的会话标题和消息内容。" },
-  "sessions:send": { title: "向会话发送消息", detail: "会以插件身份向指定会话发送消息，并写入活动记录。" },
-  "config:read": { title: "读取 Kimi Code 配置", detail: "读取本机 Kimi Code 的配置项。" },
-  "config:write": { title: "修改 Kimi Code 配置", detail: "可以直接改动本机 Kimi Code 配置，每次修改都会记录。" },
-  "ui:sidebar": { title: "在侧栏显示内容", detail: "在官方侧栏底部挂载插件自己的界面。" },
-  "ui:settings": { title: "在增强插件页提供设置", detail: "在增强插件详情里增加一个设置子页。" },
-  "ui:thinking": { title: "装饰思考内容块", detail: "可以读取并改写思考块的显示。" },
-  "ui:message": { title: "装饰消息块", detail: "可以读取并改写消息块的显示。" },
-  "ui:entry": { title: "在会话信息中显示入口", detail: "在会话信息的「可打开」和右侧面板列表添加快捷入口。" },
-  "ui:sidebar-nav": { title: "在左侧栏显示入口", detail: "在左侧栏「新建会话」下方添加导航入口。" },
-  "ui:main-area": { title: "在主聊天区打开界面", detail: "在主聊天区打开增强插件专属分栏或整页界面。" },
-  "ui:right-panel": { title: "在右侧面板打开标签页", detail: "在右侧面板打开增强插件标签页。" },
-  "ui:layout": { title: "调整宿主布局", detail: "可为插件界面调整侧栏和面板布局。" },
-  "sessions:approve": { title: "处理会话审批", detail: "可向等待审批的会话提交批准或拒绝决定。" },
-  "sessions:abort": { title: "停止会话运行", detail: "可中断指定会话的当前运行。" },
-  "sessions:history": { title: "读取会话历史与审批记录", detail: "可翻页读取消息和审批记录。" },
-  attachments: { title: "选择和发送附件", detail: "可选择本地文件、暂存附件并将它们发送至会话。" },
-  "browser:view": { title: "控制内置浏览器视图", detail: "可在自己的浏览器视图中打开网页、导航并读取页面内容。" },
-  "planner:run": { title: "运行规划器", detail: "可创建和管理规划线程、发送提示词并处理其审批。" },
-  handoff: { title: "向会话交接内容", detail: "可把内容提交给已有会话或创建新的会话。" },
-  commands: { title: "注册和调用增强插件命令", detail: "可注册自己的命令并调用其他增强插件公开的命令。" },
-  "models:read": { title: "读取可用模型列表", detail: "读取官方已配置的模型与推理强度选项。" },
-  "schedule:manage": { title: "管理定时任务", detail: "创建、启停、立即运行和删除定时任务，查看运行记录与未读状态。" },
-  "ui:floating": { title: "显示悬浮层界面", detail: "在窗口顶层悬浮层展示插件组件，停用后自动回收。" },
-  "ui:settings-slot": { title: "挂载到官方设置分区", detail: "在官方设置对应分区添加插件配置区，结构变化时自动回落到 KimiCode+ 设置页。" },
-  "ui:composer-toolbar": { title: "在输入框工具栏添加操作", detail: "在官方聊天输入框工具栏中显示插件快捷操作。" },
-  "ui:provider-form": { title: "扩展模型供应商表单", detail: "在官方模型供应商配置表单中注入增强字段与操作。" },
-  "recovery:manage": { title: "管理额度恢复与自动续跑", detail: "查看和监听额度恢复状态，并在条件满足时触发检查。" },
-  "accounts:read": { title: "读取账号与额度状态", detail: "查看多账号列表、活跃状态与额度余量。" },
-  "accounts:manage": { title: "切换账号与管理待切号队列", detail: "发起切号预检、切换账号或取消挂起的切号任务。" },
-  "mcp:probe": { title: "检测 MCP 服务连通性", detail: "对已配置的 MCP 服务发起诊断与连通测试。" },
-  "automation:manage": { title: "管理自动化策略", detail: "读取和调整空闲保活、续跑等自动化策略。" },
-  "config:agent:write": { title: "修改智能体与子代理配置", detail: "调整子代理模型池、权限规则等智能体相关配置。" },
-  "models:write": { title: "修改模型配置", detail: "更新供应商下的模型参数与能力配置。" },
-  "storage:blob": { title: "使用增强插件二进制文件存储", detail: "在配额隔离目录内读写图片、音频等插件私有二进制资源。" },
-  "ui:hud": { title: "打开置顶迷你监视条", detail: "打开悬浮置顶的迷你监视窗口展示会话态势与快捷审批。" },
-  "workspace:read": { title: "只读检查 Git 工作树与文件冲突", detail: "只读查询当前仓库的 Git worktree 列表与跨会话改动文件重叠情况，不修改仓库。" },
-  storage: { title: "读写插件本地数据", detail: "仅该插件可读写的隔离本地键值数据。" },
-};
-
-export function capabilityLabel(name: string): { title: string; detail: string } {
-  if (name === "net:https") {
-    return { title: "高风险 · 访问任意公网 HTTPS 服务", detail: "插件可经核心代理向公网 HTTPS 端点发送内容。配置自定义端点之前，请确认接收方可信。" };
-  }
-  if (name.startsWith("net:")) {
-    const host = name.slice(4);
-    if (host === "localhost" || host === "127.0.0.1" || host === "::1") {
-      return { title: "高风险 · 访问本机服务", detail: `插件可经核心代理连接 ${host} 上的端口。配置端点之前，请确认对应服务可信。` };
-    }
-    return { title: `访问 ${host}`, detail: `经核心代理访问 ${host} 的网络请求；其他主机一律拒绝。` };
-  }
-  if (name.startsWith("credentials:")) {
-    const ref = name.slice("credentials:".length);
-    return { title: `使用凭据 ${ref}`, detail: "在出站请求中由核心注入凭据明文，增强插件本身拿不到明文。" };
-  }
-  return CAPABILITY_LABELS[name] ?? { title: name, detail: "未识别的能力，请核对增强插件清单。" };
-}
-
-function WindowsPluginReopen({ host }: { host: NativeHost | null }) {
-  const action = useAction<{ reopening: boolean }>();
-  const [reopening, setReopening] = useState(false);
-  useEffect(() => {
-    if (!reopening) return;
-    const timeout = window.setTimeout(() => setReopening(false), 25_000);
-    return () => window.clearTimeout(timeout);
-  }, [reopening]);
-  async function reopen() {
-    const result = await action.run(() => requestWindowsReopen(host));
-    if (result?.reopening) setReopening(true);
-  }
-  return <InfoNote tone="warn">
-    <p>需要从 KimiCode+ 入口重新打开 Kimi Code。会话运行中请先等它结束。</p>
-    <ActionButton onClick={() => void reopen()} busy={action.busy} disabled={reopening}>
-      {reopening ? "正在重新打开…" : "立即重新打开"}
-    </ActionButton>
-    {action.error ? <p role="alert">{errorMessage(action.error)}</p> : null}
-  </InfoNote>;
-}
-
-function PluginUpstreamInfo({ upstream }: { upstream: PluginUpstream & { upstream?: string } }) {
-  const { upstreamRepo, upstreamUrl, upstreamCommit, upstreamLicense } = upstream;
-  if (!upstreamRepo && !upstreamUrl && !upstreamCommit && !upstreamLicense) {
-    return upstream.upstream ? <p className="panel-note">上游仓库及许可信息 · {upstream.upstream}</p> : null;
-  }
-  return (
-    <div className="plugin-upstream">
-      {upstreamRepo || upstreamUrl ? <p className="panel-note">基于上游开源仓库改编适配</p> : null}
-      <dl className="rail-facts">
-        {upstreamRepo || upstreamUrl ? (
-          <div>
-            <dt>上游仓库</dt>
-            <dd>
-              {upstreamUrl ? <a href={upstreamUrl} target="_blank" rel="noopener noreferrer">{upstreamRepo || upstreamUrl}</a> : upstreamRepo}
-            </dd>
-          </div>
-        ) : null}
-        {upstreamCommit ? <div><dt>基线 commit</dt><dd><code title={upstreamCommit}>{upstreamCommit.slice(0, 8)}</code></dd></div> : null}
-        {upstreamLicense ? <div><dt>上游许可证</dt><dd>{upstreamLicense}</dd></div> : null}
-      </dl>
-    </div>
-  );
-}
-
-function PluginLegalFiles({ plugin }: { plugin: PluginRecord }) {
-  const [open, setOpen] = useState<"license" | "notice" | null>(null);
-  const regionId = useId();
-  // The version and update timestamp are part of the cache identity: after a hot
-  // update the same plugin id and install time describe different files, and an
-  // expanded LICENSE must show the new text instead of the previous one.
-  const revision = `${plugin.version}/${plugin.updatedAt ?? ""}`;
-  const legal = useResource(`plugins/legal/${plugin.id}/${plugin.installedAt ?? ""}/${revision}`, () => api.pluginLegal(plugin.id), { enabled: open !== null });
-  const notice = open === "notice";
-  const text = notice ? legal.data?.noticeText : legal.data?.licenseText;
-  const truncated = notice ? legal.data?.noticeTruncated : legal.data?.licenseTruncated;
-  const filename = notice ? legal.data?.noticeFile || "NOTICE" : "LICENSE";
-  return (
-    <div className="plugin-legal">
-      <div className="inline-actions">
-        <ActionButton aria-expanded={open === "license"} aria-controls={regionId} onClick={() => setOpen(open === "license" ? null : "license")}>
-          查看 LICENSE
-        </ActionButton>
-        {plugin.hasNotice ? (
-          <ActionButton aria-expanded={notice} aria-controls={regionId} onClick={() => setOpen(notice ? null : "notice")}>
-            查看 NOTICE
-          </ActionButton>
-        ) : null}
-      </div>
-      <div id={regionId} hidden={!open}>
-        {open ? (
-          legal.loading ? <SkeletonRows rows={2} cols={1} /> : legal.error ? (
-            <>
-              <ErrorNotice message={errorMessage(legal.error)} />
-              <ActionButton icon="refresh" onClick={legal.reload}>重新读取</ActionButton>
-            </>
-          ) : text ? (
-            <>
-              {truncated ? <p className="panel-note">{filename} 超过 128 KiB，此处显示文件开头。</p> : null}
-              <pre className="plugin-legal-text" tabIndex={0} aria-label={filename}>{text}</pre>
-            </>
-          ) : <p className="panel-note">{filename} 没有可显示的内容。</p>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
-/** The bundled KCT adapter, whose enable is gated by the standalone handover. */
-const KCT_PLUGIN_ID = "kimicode-plus.kct";
-
-/** The bundled Monitor panel, gated by the standalone desktop patch handover. */
-const MONITOR_PLUGIN_ID = "kimicode-plus.monitor";
+export { isBrowserExtSpotlightDismissed, markBrowserExtSpotlightDismissed };
 
 function canQuickToggle(plugin: PluginRecord): boolean {
   return plugin.state !== "UNINSTALLED" && plugin.state !== "CORRUPT" && Boolean(plugin.compatible || plugin.enabled);
@@ -273,6 +125,13 @@ function isMigrationGate(error: unknown): boolean {
   return error instanceof ApiError && error.code === "PLUGIN_MIGRATION_REQUIRED";
 }
 
+/** Capability copy in user language. A plugin page that shows `metrics:read` to a
+ * non-developer is not explaining what the plugin will actually do. */
+const KCT_PLUGIN_ID = "kimicode-plus.kct";
+
+/** The bundled Monitor panel, gated by the standalone desktop patch handover. */
+const MONITOR_PLUGIN_ID = "kimicode-plus.monitor";
+
 const ACTIVITY_LABELS: Record<string, string> = {
   INSTALL: "安装",
   ENABLE: "启用",
@@ -347,500 +206,6 @@ function PluginFaultNotice({ reason }: { reason: string }) {
   );
 }
 
-/**
- * Hosts a plugin's own settings module. The page owns the container and the
- * lifetime: switching detail, disabling, uninstalling or leaving the panel all
- * dispose the renderer-side release, which empties the container.
- *
- * The bridge exists only inside the native host. In a plain web page there is no
- * plugin runtime, so the panel explains that instead of rendering nothing.
- */
-function PluginSettingsPanel({
-  plugin,
-  onRevisionMismatch,
-}: {
-  plugin: PluginRecord;
-  onRevisionMismatch?: () => Promise<unknown> | void;
-}) {
-  const hostRef = useRef<HTMLDivElement | null>(null);
-  const onRevisionMismatchRef = useRef(onRevisionMismatch);
-  onRevisionMismatchRef.current = onRevisionMismatch;
-  const [state, setState] = useState<"loading" | "ready" | "unavailable" | "failed">("loading");
-  const stateRef = useRef(state);
-  stateRef.current = state;
-  const [message, setMessage] = useState("");
-  const [retrySeq, setRetrySeq] = useState(0);
-  const capabilitiesKey = (plugin.capabilities ?? []).join(",");
-
-  useEffect(() => {
-    const bridge = pluginHostBridge();
-    const element = hostRef.current;
-    if (!bridge || !element) {
-      setState("unavailable");
-      return;
-    }
-    const controller = new AbortController();
-    let released = false;
-    let dispose: (() => void) | null = null;
-    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
-    setState("loading");
-    setMessage("");
-    bridge
-      .mountSettings(plugin.id, element, {
-        signal: controller.signal,
-        version: plugin.version,
-        updatedAt: plugin.updatedAt,
-        capabilities: plugin.capabilities,
-      })
-      .then(release => {
-        if (released || controller.signal.aborted) {
-          release();
-          return;
-        }
-        dispose = release;
-        setState("ready");
-      })
-      .catch(error => {
-        if (released || controller.signal.aborted) return;
-        const code = (error as { code?: string } | null)?.code;
-        const reload = onRevisionMismatchRef.current;
-        if (code === "PLUGIN_REVISION_MISMATCH" && reload) {
-          const fallbackMessage = error instanceof Error ? error.message : String(error);
-          Promise.resolve()
-            .then(() => reload())
-            .catch(() => {})
-            .finally(() => {
-              if (released || controller.signal.aborted) return;
-              fallbackTimer = setTimeout(() => {
-                fallbackTimer = null;
-                if (released || controller.signal.aborted) return;
-                setState("failed");
-                setMessage(fallbackMessage);
-              }, 50);
-            });
-          return;
-        }
-        setState("failed");
-        setMessage(error instanceof Error ? error.message : String(error));
-      });
-    return () => {
-      released = true;
-      if (fallbackTimer !== null) {
-        clearTimeout(fallbackTimer);
-        fallbackTimer = null;
-      }
-      controller.abort();
-      dispose?.();
-    };
-  }, [plugin.id, plugin.version, plugin.updatedAt, capabilitiesKey, retrySeq]);
-
-  useEffect(() => {
-    const bridge = pluginHostBridge();
-    if (!bridge?.subscribe) return;
-    let active = true;
-    let recovering = false;
-    let sawDisabled = false;
-    let lastTriggeredRev = "";
-    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
-    const unsubscribe = bridge.subscribe(() => {
-      if (!active || recovering) return;
-      const latest = bridge.list?.()?.find(item => item.id === plugin.id);
-      if (!latest || !latest.enabled) {
-        sawDisabled = true;
-        lastTriggeredRev = "";
-        return;
-      }
-      const latestCaps = Array.isArray(latest.capabilities) ? latest.capabilities.join(",") : capabilitiesKey;
-      const revisionChanged = Boolean(
-        (latest.version && latest.version !== plugin.version)
-        || (latest.updatedAt && latest.updatedAt !== plugin.updatedAt)
-        || latestCaps !== capabilitiesKey,
-      );
-      const latestRev = `${latest.version || plugin.version}|${latest.updatedAt || plugin.updatedAt}|${latestCaps}`;
-      if (revisionChanged) {
-        if (lastTriggeredRev === latestRev) return;
-        lastTriggeredRev = latestRev;
-        sawDisabled = false;
-      } else {
-        if (!sawDisabled || stateRef.current !== "failed") return;
-        sawDisabled = false;
-      }
-      recovering = true;
-      if (fallbackTimer !== null) {
-        clearTimeout(fallbackTimer);
-        fallbackTimer = null;
-      }
-      setState("loading");
-      setMessage("");
-      const reload = onRevisionMismatchRef.current;
-      Promise.resolve()
-        .then(() => reload?.())
-        .catch(() => {})
-        .finally(() => {
-          recovering = false;
-          if (!active) return;
-          if (!revisionChanged) {
-            setRetrySeq(v => v + 1);
-            return;
-          }
-          fallbackTimer = setTimeout(() => {
-            fallbackTimer = null;
-            if (!active) return;
-            setState("failed");
-            setMessage("插件版本已更新，请重新打开设置页");
-          }, 50);
-        });
-    });
-    return () => {
-      active = false;
-      if (fallbackTimer !== null) {
-        clearTimeout(fallbackTimer);
-        fallbackTimer = null;
-      }
-      unsubscribe();
-    };
-  }, [plugin.id, plugin.version, plugin.updatedAt, capabilitiesKey]);
-
-  return (
-    <section className="plugin-settings-section" aria-label="增强插件设置">
-      <div className="plugin-section-head">
-        <h3>设置</h3>
-      </div>
-      {state === "unavailable" ? (
-        <p className="panel-note">增强插件设置只在 Kimi Code 宿主内可用。当前页面没有运行增强插件运行时。</p>
-      ) : state === "loading" ? (
-        <SkeletonRows rows={2} cols={1} />
-      ) : state === "failed" ? (
-        <ErrorNotice message={message || "增强插件设置页加载失败。"} recovery="停用再启用增强插件后重试；仍然失败时检查增强插件文件是否为最新版本。" />
-      ) : null}
-      <div className="ekdp-settings-mount" ref={hostRef} hidden={state !== "ready"} />
-    </section>
-  );
-}
-
-function resolveKctMigrationView(input: {
-  report: KctMigrationReport | null;
-  confirmResult: KctMigrationResult | null;
-  confirmReportSnapshot: KctMigrationReport | null;
-  pluginEnabled: boolean;
-  loading: boolean;
-  hasError: boolean;
-}): {
-  state: KctMigrationReport | null;
-  mode: "hidden" | "loading" | "error" | "confirm" | "migrated";
-  reappeared: boolean;
-  showConfirmMessage: boolean;
-} {
-  const hasFreshReport =
-    input.report !== null &&
-    (!input.confirmResult || input.report !== input.confirmReportSnapshot);
-  const state = hasFreshReport
-    ? input.report
-    : (input.confirmResult?.report ?? input.report ?? null);
-
-  if (!state) {
-    if (input.pluginEnabled) {
-      return { state: null, mode: "hidden", reappeared: false, showConfirmMessage: false };
-    }
-    if (input.loading) {
-      return { state: null, mode: "loading", reappeared: false, showConfirmMessage: false };
-    }
-    if (input.hasError) {
-      return { state: null, mode: "error", reappeared: false, showConfirmMessage: false };
-    }
-    return { state: null, mode: "hidden", reappeared: false, showConfirmMessage: false };
-  }
-
-  if (state.needsConfirmation) {
-    return {
-      state,
-      mode: "confirm",
-      reappeared: Boolean(state.migrated),
-      showConfirmMessage: false,
-    };
-  }
-  if (input.pluginEnabled) {
-    return { state, mode: "hidden", reappeared: false, showConfirmMessage: false };
-  }
-  if (state.migrated) {
-    return {
-      state,
-      mode: "migrated",
-      reappeared: false,
-      showConfirmMessage: Boolean(input.confirmResult?.message),
-    };
-  }
-  return { state, mode: "hidden", reappeared: false, showConfirmMessage: false };
-}
-
-function bindKctMigrationReload(
-  win: Pick<Window, "addEventListener" | "removeEventListener">,
-  doc: Pick<Document, "addEventListener" | "removeEventListener" | "visibilityState">,
-  reload: () => void,
-): () => void {
-  const onFocus = () => {
-    reload();
-  };
-  const onVisibilityChange = () => {
-    if (doc.visibilityState === "visible") reload();
-  };
-  win.addEventListener("focus", onFocus);
-  doc.addEventListener("visibilitychange", onVisibilityChange);
-  return () => {
-    win.removeEventListener("focus", onFocus);
-    doc.removeEventListener("visibilitychange", onVisibilityChange);
-  };
-}
-
-/**
- * The handover from the standalone KCT extension. It is a core route rather than
- * a plugin route so it stays available both while the adapter is blocked and if
- * the standalone launchd loader reappears after an earlier migration.
- */
-function KctMigrationPanel({ pluginEnabled = false, onMigrated }: { pluginEnabled?: boolean; onMigrated?: () => void }) {
-  const report = useResource("plugins/kct/migration", () => api.plugins.kctMigration());
-  const action = useAction<KctMigrationResult>();
-  const [confirmState, setConfirmState] = useState<{
-    result: KctMigrationResult;
-    reportSnapshot: KctMigrationReport | null;
-  } | null>(null);
-  const prevPluginEnabled = useRef(pluginEnabled);
-
-  useEffect(() => bindKctMigrationReload(window, document, report.reload), [report.reload]);
-
-  useEffect(() => {
-    if (prevPluginEnabled.current === pluginEnabled) return;
-    prevPluginEnabled.current = pluginEnabled;
-    report.reload();
-  }, [pluginEnabled, report.reload]);
-
-  const view = resolveKctMigrationView({
-    report: report.data,
-    confirmResult: confirmState?.result ?? null,
-    confirmReportSnapshot: confirmState?.reportSnapshot ?? null,
-    pluginEnabled,
-    loading: report.loading,
-    hasError: Boolean(report.error),
-  });
-  const state = view.state;
-
-  async function confirm() {
-    const snapshotBeforeConfirm = report.data;
-    const done = await action.run(() => api.plugins.confirmKctMigration());
-    if (done) {
-      setConfirmState({ result: done, reportSnapshot: snapshotBeforeConfirm });
-      report.reload();
-      onMigrated?.();
-    }
-  }
-
-  if (view.mode === "loading") {
-    return (
-      <Panel title="独立版迁移">
-        <SkeletonRows rows={2} cols={1} />
-      </Panel>
-    );
-  }
-  if (view.mode === "error") {
-    return (
-      <Panel title="独立版迁移">
-        <ErrorNotice
-          message={errorMessage(report.error)}
-          recovery="增强插件在完成迁移前不能启用。稍后重试；仍然失败时确认核心服务正在运行。"
-        />
-      </Panel>
-    );
-  }
-  if (view.mode === "hidden") {
-    return null;
-  }
-
-  return (
-    <Panel title={view.mode === "confirm" ? (view.reappeared ? "重新检测到独立版 KCT" : "先停用独立版 KCT") : "独立版迁移"}>
-      {view.mode === "confirm" ? (
-        <>
-          <p>
-            {view.reappeared
-              ? `检测到独立版 KCT 后台加载器重新出现${state?.migratedAt ? `（上次迁移于 ${fmtDateTime(state.migratedAt)}）` : ""}。它和这个增强插件都会改写思考内容，请再次确认停用以避免同一段内容被重复翻译注入。`
-              : "检测到独立版 KCT 仍在后台运行。它和这个增强插件都会改写思考内容，两套同时工作会让同一段内容被注入两次。确认迁移后，核心会停用它的后台加载器，并把目标语言和翻译服务带过来。"}
-          </p>
-          <dl className="rail-facts">
-            <div>
-              <dt>后台加载器</dt>
-              <dd className="num">{state?.plistPresent ? "已安装，下次登录会启动" : "未安装启动项"}</dd>
-            </div>
-            <div>
-              <dt>数据目录</dt>
-              <dd className="num">{state?.dataDirPresent ? state.dataDir : "不存在"}</dd>
-            </div>
-            <div>
-              <dt>将迁移的设置</dt>
-              <dd>
-                {Object.keys(state?.settings ?? {}).length === 0
-                  ? "没有可迁移的公共设置"
-                  : Object.entries(state?.settings ?? {})
-                      .map(([key, value]) => `${key === "targetLanguage" ? "目标语言" : "翻译服务"} ${value}`)
-                      .join("、")}
-              </dd>
-            </div>
-          </dl>
-          <InfoNote tone="warn">
-            <p>迁移只停用 com.user.kimi-cot-translate.runtime 这一个启动项，不会删除独立版的文件和数据。密钥不会迁移：独立版的密钥在它自己的界面里，本增强插件需要重新保存。</p>
-          </InfoNote>
-          <div className="inline-actions">
-            <ActionButton variant="primary" icon="check" onClick={() => void confirm()} busy={action.busy}>
-              {view.reappeared ? "确认停用独立版加载器" : "确认迁移并停用独立版"}
-            </ActionButton>
-            <ActionButton variant="quiet" onClick={report.reload} busy={report.loading}>
-              重新检测
-            </ActionButton>
-          </div>
-          <p className="panel-note">
-            {pluginEnabled
-              ? "当前增强插件已启用。若不立即停用独立版加载器，两套扩展可能同时注入同一段思考内容。"
-              : "不确认也可以：增强插件保持停用，独立版继续工作，两边不会同时注入。"}
-          </p>
-        </>
-      ) : (
-        <>
-          <p className="panel-note">
-            独立版的后台加载器已停用{state?.migratedAt ? `（${fmtDateTime(state.migratedAt)}）` : ""}。继续使用这里的增强插件即可，思考内容只会被注入一次。
-          </p>
-          {state?.dataDirPresent ? (
-            <p className="panel-note">
-              独立版的历史数据仍保留在 <code>{state.dataDir}</code>，增强插件不会读取它。确认不再需要后可以自行删除。
-            </p>
-          ) : null}
-          <div className="inline-actions">
-            <ActionButton variant="quiet" onClick={report.reload} busy={report.loading}>
-              重新检测
-            </ActionButton>
-          </div>
-        </>
-      )}
-      {action.error ? (
-        <ErrorNotice
-          message={errorMessage(action.error)}
-          recovery="独立版没有被改动。排除原因后可以再次确认；这个操作可以安全重复。"
-          onDismiss={action.clearError}
-        />
-      ) : null}
-      {view.showConfirmMessage && confirmState?.result.message ? <p className="panel-note">{confirmState.result.message}</p> : null}
-      {state?.detail ? <p className="panel-note">{state.detail}</p> : null}
-    </Panel>
-  );
-}
-
-/**
- * The handover from the standalone kimi-code-monitor desktop patch. The patch
- * injects its own sidebar panel into Kimi Code's `desktop-dist`; enabling the
- * bundled plugin while it is still in place would mount two panels. The restore
- * is a core route because the plugin is blocked while the patch exists.
- */
-function MonitorMigrationPanel({ show, onMigrated }: { show: boolean; onMigrated?: () => void }) {
-  const report = useResource("plugins/monitor/migration", () => api.plugins.monitorMigration(), { enabled: show });
-  const action = useAction<MonitorMigrationResult>();
-  const [result, setResult] = useState<MonitorMigrationResult | null>(null);
-
-  if (!show) return null;
-  const state = result?.report ?? report.data ?? null;
-  const needsConfirmation = Boolean(state?.needsConfirmation);
-  const migrated = Boolean(state?.migrated);
-
-  async function confirm() {
-    const done = await action.run(() => api.plugins.confirmMonitorMigration());
-    if (done) {
-      setResult(done);
-      report.reload();
-      onMigrated?.();
-    }
-  }
-
-  if (report.loading && !state) {
-    return (
-      <Panel title="独立版 Monitor 迁移">
-        <SkeletonRows rows={2} cols={1} />
-      </Panel>
-    );
-  }
-  if (report.error && !state) {
-    return (
-      <Panel title="独立版 Monitor 迁移">
-        <ErrorNotice
-          message={errorMessage(report.error)}
-          recovery="增强插件在确认迁移前不能启用。稍后重试；仍然失败时确认核心服务正在运行。"
-        />
-      </Panel>
-    );
-  }
-  if (!needsConfirmation && !migrated) {
-    return null;
-  }
-
-  return (
-    <Panel title={migrated ? "独立版 Monitor 迁移" : "先卸载独立版 Monitor 补丁"}>
-      {migrated ? (
-        <>
-          <p className="panel-note">
-            {result?.message || "独立版 Kimi Code Monitor 的桌面补丁已卸载"}
-            {state?.migratedAt ? `（${fmtDateTime(state.migratedAt)}）` : ""}。原始的 <code>index.html</code> 已经恢复，
-            <code>kcm/</code> 目录也已删除，现在可以启用这个增强插件。
-          </p>
-          <InfoNote tone="warn">
-            <p>
-              如果旧窗口里已经加载过独立版侧栏面板，请按 <kbd>Cmd+R</kbd>（Windows 为 <kbd>Ctrl+R</kbd>）重新载入 Kimi Code，
-              再启用「Monitor」，避免侧栏同时出现两个面板。
-            </p>
-          </InfoNote>
-        </>
-      ) : (
-        <>
-          <p>
-            检测到独立版 <code>kimi-code-monitor</code> 的桌面补丁仍在 Kimi Code 的 <code>desktop-dist</code> 中：
-            <code>kcm/</code> 仍在，<code>index.html</code> 仍会加载它的 <code>kcm/loader.js</code>。这个增强插件和独立版都会向侧栏
-            注入 Monitor 面板，两套同时存在会看到两个重叠的面板。确认后会还原原始 <code>index.html</code> 并删除 <code>kcm/</code>。
-          </p>
-          <dl className="rail-facts">
-            <div>
-              <dt>桌面目录</dt>
-              <dd className="num">{state?.distDir || "未找到"}</dd>
-            </div>
-            <div>
-              <dt>独立版载荷</dt>
-              <dd className="num">{state?.payloadPresent ? state.payloadDir : "不在了"}</dd>
-            </div>
-            <div>
-              <dt>原始页面备份</dt>
-              <dd className="num">{state?.backupPresent ? state.backupPath : "没有 index.html.bak-kcm，将只清理补丁标记"}</dd>
-            </div>
-          </dl>
-          <InfoNote tone="warn">
-            <p>卸载只还原 Kimi Code 的桌面页面并删除补丁载荷，不会删除独立版自己的数据目录，也不会改动这个增强插件的设置。</p>
-          </InfoNote>
-          <div className="inline-actions">
-            <ActionButton variant="primary" icon="check" onClick={() => void confirm()} busy={action.busy}>
-              停用并卸载独立版 Monitor 补丁
-            </ActionButton>
-            <ActionButton variant="quiet" onClick={report.reload} busy={report.loading}>
-              重新检测
-            </ActionButton>
-          </div>
-          <p className="panel-note">不确认也可以：增强插件保持停用，独立版继续工作，两边不会同时显示。</p>
-        </>
-      )}
-      {action.error ? (
-        <ErrorNotice
-          message={errorMessage(action.error)}
-          recovery="独立版补丁没有被改动。排除原因后可以再次确认；这个操作可以安全重复。"
-          onDismiss={action.clearError}
-        />
-      ) : null}
-      {!migrated && result?.message ? <p className="panel-note">{result.message}</p> : null}
-      {state?.detail ? <p className="panel-note">{state.detail}</p> : null}
-    </Panel>
-  );
-}
-
 const SCHEDULER_PLUGIN_ID = "kimicode-plus.scheduler";
 
 interface SchedulerAttachPromptState {
@@ -856,89 +221,6 @@ interface PluginToast {
   message: string;
   actionLabel?: string;
   onAction?: () => void;
-}
-
-function PluginModal({
-  title,
-  subtitle,
-  icon = "plugins",
-  tone = "default",
-  busy = false,
-  onClose,
-  onConfirm,
-  confirmDisabled = false,
-  dataAttr,
-  children,
-}: {
-  title: string;
-  subtitle?: string;
-  icon?: IconName;
-  tone?: "default" | "danger";
-  busy?: boolean;
-  onClose: () => void;
-  onConfirm?: () => void;
-  confirmDisabled?: boolean;
-  dataAttr?: Record<string, string>;
-  children: ReactNode;
-}) {
-  const cardRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    cardRef.current?.focus({ preventScroll: true });
-  }, []);
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        if (!busy) {
-          event.preventDefault();
-          onClose();
-        }
-        return;
-      }
-      if (event.key === "Enter" && onConfirm && !busy && !confirmDisabled) {
-        const target = event.target as HTMLElement | null;
-        const tag = target?.tagName?.toUpperCase() ?? "";
-        if (tag === "TEXTAREA" || tag === "BUTTON" || tag === "A") return;
-        if (tag === "INPUT" && (target as HTMLInputElement).type === "checkbox") return;
-        event.preventDefault();
-        onConfirm();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [busy, confirmDisabled, onClose, onConfirm]);
-
-  return (
-    <div
-      className="plugin-modal-backdrop"
-      role="presentation"
-      onClick={event => {
-        if (event.target === event.currentTarget && !busy) onClose();
-      }}
-    >
-      <div
-        ref={cardRef}
-        className="plugin-modal-card"
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        tabIndex={-1}
-        {...dataAttr}
-      >
-        <div className="plugin-modal-head">
-          <span className={`plugin-modal-icon ${tone === "danger" ? "is-danger" : ""}`} aria-hidden="true">
-            <Icon name={icon} size={17} />
-          </span>
-          <div className="plugin-modal-heading">
-            <h3>{title}</h3>
-            {subtitle ? <span className="plugin-modal-sub">{subtitle}</span> : null}
-          </div>
-        </div>
-        {children}
-      </div>
-    </div>
-  );
 }
 
 export interface PluginSettingsProps {
@@ -998,6 +280,27 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
   const [officialConfirmId, setOfficialConfirmId] = useState<string | null>(null);
   const [updateConfirmId, setUpdateConfirmId] = useState<string | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
+  const [extBridgeState, setExtBridgeState] = useState<ExtBridgeState | null>(pluginSettingsCache.extBridge);
+  const [extBridgeSettled, setExtBridgeSettled] = useState<boolean>(() => pluginSettingsCache.extBridge !== null);
+  const [spotlightDismissed, setSpotlightDismissed] = useState<boolean>(() => isBrowserExtSpotlightDismissed());
+  const [extBridgeSetupPluginId, setExtBridgeSetupPluginId] = useState<string | null>(null);
+  const [extBridgeSetupOrigin, setExtBridgeSetupOrigin] = useState<"install" | "toggle" | "detail">("toggle");
+  const [extBridgeSetupLoading, setExtBridgeSetupLoading] = useState(false);
+  const [extBridgeSetupBusy, setExtBridgeSetupBusy] = useState(false);
+  const [extBridgeSetupError, setExtBridgeSetupError] = useState<string | null>(null);
+  const [extBridgeSyncMode, setExtBridgeSyncMode] = useState<"all" | "selected">("all");
+  const [extBridgeSelectedIds, setExtBridgeSelectedIds] = useState<string[]>([]);
+  const [extBridgeHideOfficial, setExtBridgeHideOfficial] = useState(false);
+  const [extBridgeQuickModelId, setExtBridgeQuickModelId] = useState("");
+  const extBridgeSetupDirtyRef = useRef(false);
+  const extBridgeSetupOpenIdRef = useRef<string | null>(null);
+  const [pendingFocusId, setPendingFocusId] = useState<string | null>(() => {
+    try {
+      return window.sessionStorage.getItem("ekd.pendingPluginFocus");
+    } catch {
+      return null;
+    }
+  });
 
   const showToast = (message: string, actionOptions?: { label: string; onClick: () => void }) => {
     setFlash(
@@ -1044,7 +347,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
     };
   }, [host]);
 
-  const localOpBusy = action.busy || syncing || featureBusy || Boolean(updatingPluginId) || batchUpdateRunning || Boolean(installingOfficialId) || quickBusyIds.length > 0;
+  const localOpBusy = action.busy || syncing || featureBusy || Boolean(updatingPluginId) || batchUpdateRunning || Boolean(installingOfficialId) || quickBusyIds.length > 0 || extBridgeSetupBusy;
   const localOpBusyRef = useRef(false);
   localOpBusyRef.current = localOpBusy;
   const reloadPluginsRef = useRef(plugins.reload);
@@ -1095,13 +398,214 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
   const effectiveUpdates: PluginUpdateStatus | null = updateSnapshot ?? updates.data ?? pluginSettingsCache.updates;
   const updateItems = effectiveUpdates?.items ?? {};
   const updateOperationsBusy = updatingPluginId !== null || batchUpdateRunning;
+  const coldLoading = (!effectivePluginsData && !plugins.error) || (!effectiveUpdates && !updates.error);
 
   const items = useMemo(
     () => effectivePluginsData?.items ?? [],
     [effectivePluginsData?.items],
   );
+  const browserExtRecord = useMemo(
+    () => items.filter(item => item.state !== "UNINSTALLED" && isExtBridgePlugin(item))[0] ?? null,
+    [items],
+  );
+  const hasBrowserExtInstalled = Boolean(browserExtRecord);
   const current = useMemo(() => items.find(item => item.id === selected && item.state !== "UNINSTALLED") ?? null, [items, selected]);
   const detailActive = Boolean(current);
+
+  function applyExtBridgeState(next: ExtBridgeState | null) {
+    pluginSettingsCache.extBridge = next;
+    setExtBridgeState(next);
+  }
+
+  function dismissBrowserExtSpotlight() {
+    markBrowserExtSpotlightDismissed();
+    setSpotlightDismissed(true);
+  }
+
+  async function fetchExtBridgeStatus(): Promise<ExtBridgeState | null> {
+    try {
+      const next = host
+        ? await host.request<ExtBridgeState>("extbridge.status")
+        : await api.extbridge.status();
+      if (next && typeof next === "object") {
+        applyExtBridgeState(next);
+        setExtBridgeSettled(true);
+        return next;
+      }
+      setExtBridgeSettled(true);
+      return null;
+    } catch {
+      setExtBridgeSettled(true);
+      return null;
+    }
+  }
+
+  useEffect(() => {
+    if (!effectivePluginsData) return;
+    if (!hasBrowserExtInstalled) {
+      applyExtBridgeState(null);
+      setExtBridgeSettled(true);
+      return;
+    }
+    let alive = true;
+    if (pluginSettingsCache.extBridge === null) {
+      setExtBridgeSettled(false);
+    }
+    const load = () => {
+      const req = host
+        ? host.request<ExtBridgeState>("extbridge.status")
+        : api.extbridge.status();
+      void req
+        .then(next => {
+          if (!alive) return;
+          if (next && typeof next === "object") applyExtBridgeState(next);
+          setExtBridgeSettled(true);
+        })
+        .catch(() => {
+          if (alive) setExtBridgeSettled(true);
+        });
+    };
+    load();
+    const unsub = host?.subscribe("extbridge", () => {
+      if (alive) load();
+    });
+    return () => {
+      alive = false;
+      unsub?.();
+    };
+  }, [Boolean(effectivePluginsData), hasBrowserExtInstalled, host]);
+  async function openExtBridgeSetupModal(pluginId: string, origin: "install" | "toggle" | "detail") {
+    extBridgeSetupDirtyRef.current = false;
+    extBridgeSetupOpenIdRef.current = pluginId;
+    setExtBridgeSetupPluginId(pluginId);
+    setExtBridgeSetupOrigin(origin);
+    setExtBridgeSetupError(null);
+    setExtBridgeSetupLoading(true);
+    const seedFromState = (st: ExtBridgeState) => {
+      const models = Array.isArray(st.models) ? st.models : [];
+      const availableSet = new Set(models.map(m => m.id));
+      const mode = st.modelSyncMode === "selected" ? "selected" : "all";
+      const hasSavedSelection = Array.isArray(st.selectedModelIds);
+      const savedSelected = hasSavedSelection
+        ? st.selectedModelIds!.filter(id => availableSet.has(id))
+        : [];
+      setExtBridgeSyncMode(mode);
+      setExtBridgeSelectedIds(
+        mode === "selected" && hasSavedSelection
+          ? savedSelected
+          : (savedSelected.length > 0 ? savedSelected : models.map(m => m.id)),
+      );
+      setExtBridgeHideOfficial(Boolean(st.hideOfficialModels));
+      setExtBridgeQuickModelId(
+        st.overrideQuickActions || st.overrideOfficial ? (st.targetModelId || "") : "",
+      );
+    };
+    if (extBridgeState) seedFromState(extBridgeState);
+    try {
+      const fresh = await fetchExtBridgeStatus();
+      if (fresh && extBridgeSetupOpenIdRef.current === pluginId && !extBridgeSetupDirtyRef.current) {
+        seedFromState(fresh);
+      }
+    } finally {
+      if (extBridgeSetupOpenIdRef.current === pluginId) {
+        setExtBridgeSetupLoading(false);
+      }
+    }
+  }
+
+  function closeExtBridgeSetupModal() {
+    if (extBridgeSetupBusy) return;
+    const origin = extBridgeSetupOrigin;
+    extBridgeSetupOpenIdRef.current = null;
+    extBridgeSetupDirtyRef.current = false;
+    setExtBridgeSetupPluginId(null);
+    setExtBridgeSetupError(null);
+    dismissBrowserExtSpotlight();
+    if (origin === "install") {
+      showToast("已安装「浏览器扩展桥接」，拨动开关即可配置并开启接入。");
+    }
+  }
+
+  async function confirmExtBridgeSetup() {
+    if (!extBridgeSetupPluginId || extBridgeSetupBusy) return;
+    const pluginId = extBridgeSetupPluginId;
+    const models = Array.isArray(extBridgeState?.models) ? extBridgeState.models : [];
+    const availableSet = new Set(models.map(m => m.id));
+    const cleanSelected = extBridgeSelectedIds.filter(id => availableSet.has(id));
+    if (extBridgeSyncMode === "selected" && models.length > 0 && cleanSelected.length === 0) {
+      setExtBridgeSetupError("请至少勾选 1 个要导入的模型，或选择「同步全部 Kimi Code 模型」。");
+      return;
+    }
+    setExtBridgeSetupBusy(true);
+    setExtBridgeSetupError(null);
+    setQuickError(null);
+    const targetPlugin = items.find(item => item.id === pluginId);
+    const needsEnable = !targetPlugin?.enabled;
+    let enabledDuringSetup = false;
+    try {
+      if (needsEnable) {
+        const enabledRecord = await api.plugins.enable(pluginId);
+        if (enabledRecord.state === "BLOCKED") {
+          setExtBridgeSetupPluginId(null);
+          showToast("「浏览器扩展桥接」被门禁拦截，已打开详情页查看原因。");
+          openDetail(pluginId);
+          return;
+        }
+        enabledDuringSetup = true;
+        await syncHost();
+      }
+      const handover = Boolean(extBridgeState?.runtime?.systemProxy?.siblingOwner);
+      const payload: Record<string, unknown> = {
+        enabled: true,
+        injectModels: true,
+        hideOfficialModels: extBridgeHideOfficial,
+        modelSyncMode: extBridgeSyncMode,
+        selectedModelIds: extBridgeSyncMode === "selected" ? cleanSelected : [],
+        targetModelId: extBridgeQuickModelId,
+        overrideQuickActions: Boolean(extBridgeQuickModelId),
+        overrideOfficial: Boolean(extBridgeQuickModelId && extBridgeState?.overrideOfficial),
+        autoSystemProxy: true,
+        allowHandover: handover,
+      };
+      const res = host
+        ? await host.request<ExtBridgeActionResponse>("extbridge.takeover", payload)
+        : await api.extbridge.takeover(payload);
+      if (res?.state) {
+        applyExtBridgeState(res.state);
+        setExtBridgeSettled(true);
+      }
+      dismissBrowserExtSpotlight();
+      extBridgeSetupOpenIdRef.current = null;
+      extBridgeSetupDirtyRef.current = false;
+      setExtBridgeSetupPluginId(null);
+      plugins.reload();
+      const warning = typeof res?.takeover?.warning === "string" ? res.takeover.warning : "";
+      if (warning) {
+        showToast(formatExtBridgeSetupError(warning), { label: "查看详情", onClick: () => openDetail(pluginId) });
+      } else if (!res?.state?.runtime?.modelsSyncedAt) {
+        showToast(
+          "浏览器扩展桥接已开启。若开启前刚打开过扩展，旧缓存到期后会自动同步，之后每次改动 5 秒内生效。",
+          { label: "查看详情", onClick: () => openDetail(pluginId) },
+        );
+      } else {
+        showToast(
+          "浏览器扩展桥接已开启生效，可在 Chrome / Edge 的 Kimi 扩展侧边栏选用 kcp/ 模型。",
+          { label: "查看详情", onClick: () => openDetail(pluginId) },
+        );
+      }
+    } catch (cause) {
+      if (enabledDuringSetup) {
+        await api.plugins.disable(pluginId).catch(() => {});
+        await syncHost().catch(() => {});
+        plugins.reload();
+      }
+      void fetchExtBridgeStatus();
+      setExtBridgeSetupError(formatExtBridgeSetupError(cause));
+    } finally {
+      setExtBridgeSetupBusy(false);
+    }
+  }
+
   const previewPrivileged = preview?.privilegedCapabilities ?? [];
   const needsPrivilegeConfirmation = granted.some(name => previewPrivileged.includes(name));
 
@@ -1148,14 +652,46 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
     setSelected(id);
   }
 
-  function closeDetail() {
-    if (selected) returnToRef.current = selected;
+  const closeDetail = useCallback(() => {
+    setSelected(prev => {
+      if (prev) returnToRef.current = prev;
+      return null;
+    });
     setConfirmForce(false);
     setConfirmUninstall(false);
     setUpdateConfirmId(null);
     setModalError(null);
-    setSelected(null);
-  }
+  }, []);
+
+  useEffect(() => {
+    const onFocusPlugin = (event: Event) => {
+      const id = (event as CustomEvent<{ id?: string }>).detail?.id;
+      if (typeof id === "string" && id.trim()) {
+        setPendingFocusId(id.trim());
+      }
+    };
+    const onTabReselect = () => {
+      setSelected(prev => {
+        if (prev) returnToRef.current = prev;
+        return null;
+      });
+      setConfirmForce(false);
+      setConfirmUninstall(false);
+      setUpdateConfirmId(null);
+      setModalError(null);
+    };
+    const onFeatureNoticeSeen = () => {
+      setSpotlightDismissed(true);
+    };
+    window.addEventListener("ekd:focus-plugin", onFocusPlugin);
+    window.addEventListener("ekd:plugins-tab-reselect", onTabReselect);
+    window.addEventListener("ekd:feature-notice-seen", onFeatureNoticeSeen);
+    return () => {
+      window.removeEventListener("ekd:focus-plugin", onFocusPlugin);
+      window.removeEventListener("ekd:plugins-tab-reselect", onTabReselect);
+      window.removeEventListener("ekd:feature-notice-seen", onFeatureNoticeSeen);
+    };
+  }, []);
 
   async function checkUpdates() {
     if (checkingUpdates || updatingPluginId !== null || batchUpdateRunning || installingOfficialId !== null) return;
@@ -1246,6 +782,21 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
         confirmCapabilities: true,
         confirmPrivileged: true,
       });
+      if (installed.id === BROWSER_EXT_PLUGIN_ID) {
+        dismissBrowserExtSpotlight();
+        setOfficialConfirmId(null);
+        setModalError(null);
+        plugins.reload();
+        const refreshed = await api.plugins.updates().catch(() => null);
+        if (refreshed) {
+          pluginSettingsCache.updates = refreshed;
+          setUpdateSnapshot(refreshed);
+        } else {
+          updates.reload();
+        }
+        void openExtBridgeSetupModal(installed.id, "install");
+        return;
+      }
       let migrationNeeded = false;
       if (!installed.enabled && installed.state === "DISABLED" && installed.compatible !== false) {
         try {
@@ -1376,6 +927,40 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
     { enabled: Boolean(selected) },
   );
 
+  // Must stay above all conditional early returns (detail subpage views) so
+  // React hook order never changes when opening or closing a plugin detail page.
+  useEffect(() => {
+    if (!pendingFocusId || coldLoading) return;
+    const targetId = pendingFocusId;
+    const installed = items.find(item => item.id === targetId && item.state !== "UNINSTALLED");
+    if (installed && isExtBridgePlugin(installed) && installed.enabled && !extBridgeSettled) {
+      return;
+    }
+    setPendingFocusId(null);
+    try {
+      if (window.sessionStorage.getItem("ekd.pendingPluginFocus") === targetId) {
+        window.sessionStorage.removeItem("ekd.pendingPluginFocus");
+      }
+    } catch {
+      // ignore
+    }
+    setStatusFilter("all");
+    setCategoryFilter("all");
+    if (installed) {
+      if (isExtBridgePlugin(installed) && (!installed.enabled || !isExtBridgeReady(extBridgeState))) {
+        void openExtBridgeSetupModal(installed.id, "toggle");
+      } else {
+        openDetail(installed.id);
+      }
+      return;
+    }
+    if (updateItems[targetId]) {
+      setSelected(null);
+      setModalError(null);
+      setOfficialConfirmId(targetId);
+    }
+  }, [pendingFocusId, coldLoading, items, updateItems, extBridgeState, extBridgeSettled]);
+
   async function syncHost() {
     syncCountRef.current += 1;
     setSyncing(true);
@@ -1451,6 +1036,9 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
     if (kind === "uninstall") {
       const done = await action.run(() => api.plugins.uninstall(id, options));
       if (done) {
+        if (id === BROWSER_EXT_PLUGIN_ID) {
+          dismissBrowserExtSpotlight();
+        }
         await syncHost();
         setConfirmUninstall(false);
         if (current?.source === "BUNDLED") setStatusFilter("available");
@@ -1459,6 +1047,13 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
         await refreshPluginUpdates();
       }
       return;
+    }
+    if (kind === "enable") {
+      const target = items.find(item => item.id === id);
+      if (target && isExtBridgePlugin(target)) {
+        void openExtBridgeSetupModal(id, "detail");
+        return;
+      }
     }
     const result = await action.run(() => (kind === "enable" ? api.plugins.enable(id) : api.plugins.disable(id)));
     if (result && "state" in result) {
@@ -1470,8 +1065,14 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
       }
       if (kind === "enable") {
         await maybePromptSchedulerAutoAttach(result);
-      } else if (id === SCHEDULER_PLUGIN_ID) {
-        setAutoAttachPrompt(null);
+      } else {
+        if (id === SCHEDULER_PLUGIN_ID) {
+          setAutoAttachPrompt(null);
+        }
+        if (isExtBridgePlugin(result)) {
+          dismissBrowserExtSpotlight();
+          void fetchExtBridgeStatus();
+        }
       }
     }
   }
@@ -1480,6 +1081,11 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
      on the detail page that owns the confirmation. */
   async function quickToggle(plugin: PluginRecord, next: boolean) {
     if (batchUpdateRunningRef.current || !canStartQuickToggle({ pluginId: plugin.id, quickBusyIds: quickBusyRef.current, updatingPluginId })) return;
+    if (next && isExtBridgePlugin(plugin)) {
+      setQuickError(null);
+      void openExtBridgeSetupModal(plugin.id, "toggle");
+      return;
+    }
     setQuickError(null);
     markQuickBusy(plugin.id);
     try {
@@ -1493,8 +1099,14 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
       }
       if (next) {
         await maybePromptSchedulerAutoAttach(record);
-      } else if (plugin.id === SCHEDULER_PLUGIN_ID) {
-        setAutoAttachPrompt(null);
+      } else {
+        if (plugin.id === SCHEDULER_PLUGIN_ID) {
+          setAutoAttachPrompt(null);
+        }
+        if (isExtBridgePlugin(plugin)) {
+          dismissBrowserExtSpotlight();
+          void fetchExtBridgeStatus();
+        }
       }
     } catch (error) {
       if (isMigrationGate(error)) {
@@ -1795,6 +1407,64 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
     );
   })() : null;
 
+  const extBridgeSetupModal = extBridgeSetupPluginId ? (
+    <ExtBridgeSetupModal
+      setup={{
+        pluginId: extBridgeSetupPluginId,
+        origin: extBridgeSetupOrigin,
+        loading: extBridgeSetupLoading,
+        busy: extBridgeSetupBusy,
+        error: extBridgeSetupError,
+        syncMode: extBridgeSyncMode,
+        selectedIds: extBridgeSelectedIds,
+        hideOfficial: extBridgeHideOfficial,
+        quickModelId: extBridgeQuickModelId,
+        safeMode,
+        state: extBridgeState,
+        onClose: closeExtBridgeSetupModal,
+        onConfirm: () => void confirmExtBridgeSetup(),
+        onDirty: () => { extBridgeSetupDirtyRef.current = true; },
+        onError: setExtBridgeSetupError,
+        onSyncMode: setExtBridgeSyncMode,
+        onSelectedIds: setExtBridgeSelectedIds,
+        onHideOfficial: setExtBridgeHideOfficial,
+        onQuickModelId: setExtBridgeQuickModelId,
+      }}
+    />
+  ) : null;
+
+  if (current && current.state === "UNINSTALLED") {
+    const meta = resolveExtensionMeta(current.id, current);
+    return (
+      <div className={embedded ? "ekds-plugins ekds-subpage" : "page"} data-ekd-plugin-detail={current.id}>
+        <button type="button" className="ekds-back" ref={backRef} onClick={closeDetail}>
+          <Icon name="arrowRight" size={14} />返回增强插件
+        </button>
+        <div className="plugins-detail-head">
+          <div className="plugins-detail-title">
+            <h2>{meta.displayName}</h2>
+            <span className="num">{current.id} · v{current.version}</span>
+          </div>
+          <StateBadge state={current.state} tone={stateTone(current.state)} label={PLAIN_STATE[current.state] ?? stateLabel(current.state)} />
+        </div>
+        {toastBanner}
+        {syncNotice}
+        {action.error ? (
+          <ErrorNotice message={errorMessage(action.error)} recovery={errorRecovery(action.error)} onDismiss={action.clearError} />
+        ) : null}
+        <Panel title="已卸载的官方扩展">
+          <p className="panel-note">
+            该扩展已被卸载。你可以恢复并重新启用，或返回目录重新安装最新版本。
+          </p>
+          <ActionButton icon="refresh" onClick={() => void restore(current.id)} busy={action.busy || syncing}>
+            恢复官方扩展
+          </ActionButton>
+        </Panel>
+        {extBridgeSetupModal}
+      </div>
+    );
+  }
+
   if (current) {
     const capabilities = current.capabilities ?? [];
     const privileged = current.privilegedCapabilities ?? [];
@@ -1875,6 +1545,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
         {toastBanner}
         {autoAttachDialog}
         {updateConfirmModal}
+        {extBridgeSetupModal}
         {syncNotice}
         {updateCheckError ? (
           <ErrorNotice message={updateCheckError} onDismiss={() => setUpdateCheckError(null)} />
@@ -2158,7 +1829,6 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
     );
   }
 
-  const coldLoading = (!effectivePluginsData && !plugins.error) || (!effectiveUpdates && !updates.error);
   const availableUpdatesCount = Object.values(updateItems).filter(item => item.updateAvailable).length;
   const batchUpdateTargets = collectPluginUpdateTargets(items, updateItems);
   const blockedUpdatesCount = Object.values(updateItems).filter(item => item.updateAvailable && !item.canApply).length;
@@ -2174,17 +1844,42 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
     ? collectOfficialCatalogItems(updateItems, items).find(item => item.pluginId === officialConfirmId)
     : null;
 
+  const extBridgeStatusKnown = !browserExtRecord || !browserExtRecord.enabled || extBridgeState !== null;
+  const showBrowserExtSpotlight =
+    !coldLoading
+    && !safeMode
+    && !spotlightDismissed
+    && extBridgeStatusKnown
+    && !isExtBridgeReady(extBridgeState)
+    && Boolean(browserExtRecord || updateItems[BROWSER_EXT_PLUGIN_ID]);
+
   function renderCatalogCard(card: CatalogCardItem) {
     if (card.kind === "installed-plugin") {
       const { plugin, meta, update } = card;
       const hasUpdate = Boolean(update?.updateAvailable);
       const isFaulted = plugin.state === "FAULTED" || plugin.state === "CORRUPT" || plugin.state === "BLOCKED";
       const isUpdating = updatingPluginId === plugin.id;
+      const isBrowserExt = isExtBridgePlugin(plugin);
+      const bridgeReady = isBrowserExt ? isExtBridgeReady(extBridgeState) : false;
+      const bridgeToggleChecked = isBrowserExt
+        ? Boolean(plugin.enabled && (extBridgeState ? extBridgeState.enabled : true))
+        : Boolean(plugin.enabled);
+      const bridgeSibling = isBrowserExt ? extBridgeState?.runtime?.systemProxy?.siblingOwner : null;
       const badge = isFaulted
         ? { label: "异常", tone: "error" as const }
         : hasUpdate
           ? { label: "可更新", tone: "update" as const }
-          : null;
+          : isBrowserExt && plugin.enabled && extBridgeState
+            ? bridgeSibling
+              ? { label: `由 ${bridgeSibling.appName || "KimiWork +"} 代理`, tone: "warn" as const }
+              : !extBridgeState.enabled
+                ? { label: "未接入", tone: "warn" as const }
+                : !extBridgeState.runtime?.cert?.trusted
+                  ? { label: "待信任证书", tone: "warn" as const }
+                  : bridgeReady
+                    ? { label: "已接入", tone: "ok" as const }
+                    : null
+            : null;
       return (
         <li
           key={card.id}
@@ -2192,7 +1887,7 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
             if (node) rowRefs.current.set(plugin.id, node);
             else rowRefs.current.delete(plugin.id);
           }}
-          className={`plugin-card is-clickable ${plugin.enabled ? "is-enabled" : ""} ${isFaulted ? "is-faulted" : ""}`}
+          className={`plugin-card is-clickable ${bridgeToggleChecked ? "is-enabled" : ""} ${isFaulted ? "is-faulted" : ""}`}
           data-ekd-plugin-card={plugin.id}
           data-ekd-card-state="installed"
           tabIndex={0}
@@ -2223,15 +1918,15 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
               {canQuickToggle(plugin) ? (
                 <Toggle
                   hideLabel
-                  label={plugin.enabled ? `停用「${meta.displayName}」` : `启用「${meta.displayName}」`}
-                  checked={Boolean(plugin.enabled)}
+                  label={bridgeToggleChecked ? `停用「${meta.displayName}」` : `启用「${meta.displayName}」`}
+                  checked={bridgeToggleChecked}
                   disabled={isPluginToggleDisabled({
                     pluginId: plugin.id,
-                    enabled: Boolean(plugin.enabled),
+                    enabled: bridgeToggleChecked,
                     safeMode,
                     quickBusyIds,
                     updatingPluginId: updatingPluginId ?? installingOfficialId ?? (batchUpdateRunning ? "batch" : null),
-                    detailBusyForPlugin: detailActive && selected === plugin.id && action.busy,
+                    detailBusyForPlugin: (detailActive && selected === plugin.id && action.busy) || extBridgeSetupBusy,
                   })}
                   onChange={next => void quickToggle(plugin, next)}
                 />
@@ -2261,6 +1956,18 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
                 }}
               >
                 {isUpdating ? "更新中…" : `更新 v${update.latestVersion}`}
+              </button>
+            ) : isBrowserExt && extBridgeStatusKnown && !bridgeReady ? (
+              <button
+                type="button"
+                className="plugin-card-link is-update"
+                disabled={safeMode || extBridgeSetupBusy}
+                onClick={event => {
+                  event.stopPropagation();
+                  void openExtBridgeSetupModal(plugin.id, "toggle");
+                }}
+              >
+                配置接入 ›
               </button>
             ) : plugin.hasSettings ? (
               <button
@@ -2451,11 +2158,56 @@ export function PluginSettings({ embedded = false, host = null, onDetailChange }
       {updateCheckError ? <ErrorNotice message={updateCheckError} onDismiss={() => setUpdateCheckError(null)} /> : null}
       {autoAttachDialog}
       {updateConfirmModal}
+      {extBridgeSetupModal}
       {syncNotice}
       {safeMode ? (
         <InfoNote tone="warn">
           <p>安全模式已开启。所有增强插件都已停用，安装与启用都会被拒绝。关闭安全模式后可以重新启用。</p>
         </InfoNote>
+      ) : null}
+
+      {showBrowserExtSpotlight ? (
+        <div className="plugin-spotlight" data-ekd-browser-ext-spotlight="true">
+          <div className="plugin-spotlight-copy">
+            <div className="plugin-spotlight-title">
+              <Icon name="external" size={14} />
+              <strong>新能力 · 浏览器扩展桥接</strong>
+              <span className="plugin-card-badge is-update">Chrome / Edge</span>
+            </div>
+            <p>
+              把 Kimi Code 已配置的全部或自选模型直接接入官方 Kimi 浏览器扩展侧边栏，支持网页划词替换，并与 KimiWork+ 零冲突共存。
+            </p>
+          </div>
+          <div className="plugin-spotlight-actions">
+            <ActionButton
+              variant="quiet"
+              onClick={dismissBrowserExtSpotlight}
+              disabled={extBridgeSetupBusy || installingOfficialId === BROWSER_EXT_PLUGIN_ID}
+            >
+              不再提示
+            </ActionButton>
+            {browserExtRecord ? (
+              <ActionButton
+                variant="primary"
+                onClick={() => void openExtBridgeSetupModal(browserExtRecord.id, "toggle")}
+                disabled={extBridgeSetupBusy}
+              >
+                配置并开启
+              </ActionButton>
+            ) : (
+              <ActionButton
+                variant="primary"
+                onClick={() => {
+                  setModalError(null);
+                  setOfficialConfirmId(BROWSER_EXT_PLUGIN_ID);
+                }}
+                disabled={installingOfficialId !== null || updateOperationsBusy}
+              >
+                {installingOfficialId === BROWSER_EXT_PLUGIN_ID ? "安装中…" : "安装并开启"}
+              </ActionButton>
+            )}
+          </div>
+        </div>
       ) : null}
 
       {installOpen ? (

@@ -155,7 +155,6 @@ func TestExtractHostUIArchive(t *testing.T) {
 		"host/enhancement.js":  []byte("module"),
 		"host/enhancement.css": []byte("css"),
 	}
-	required := []string{"renderer.js", "provider_enhance.js", "host/enhancement.js", "host/enhancement.css"}
 	build := func(names []string, symlink bool) []byte {
 		var buf bytes.Buffer
 		zw := zip.NewWriter(&buf)
@@ -177,8 +176,11 @@ func TestExtractHostUIArchive(t *testing.T) {
 		}
 		return buf.Bytes()
 	}
-	all := []string{"renderer.js", "provider_enhance.js", "host/enhancement.js", "host/enhancement.css"}
-	got, err := ExtractHostUIArchive(build(all, false), required, ContentDigest(files))
+	all := HostUIFiles()
+	if _, err := ExtractHostUIArchive(make([]byte, MaxHostUIArchiveBytes+1), ContentDigest(files)); err == nil || err.Error() != "host-ui 压缩包超出大小限制" {
+		t.Fatalf("oversized archive: %v", err)
+	}
+	got, err := ExtractHostUIArchive(build(all, false), ContentDigest(files))
 	if err != nil || ContentDigest(got) != ContentDigest(files) {
 		t.Fatalf("valid archive rejected: %v", err)
 	}
@@ -194,7 +196,7 @@ func TestExtractHostUIArchive(t *testing.T) {
 		{"duplicate", append(append([]string(nil), all...), "renderer.js"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := ExtractHostUIArchive(build(tc.names, tc.symlink), required, ContentDigest(files)); err == nil {
+			if _, err := ExtractHostUIArchive(build(tc.names, tc.symlink), ContentDigest(files)); err == nil {
 				t.Fatal("invalid archive accepted")
 			}
 		})

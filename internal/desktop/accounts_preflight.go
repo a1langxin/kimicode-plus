@@ -236,7 +236,8 @@ func (s *NativeService) findBusySessionsWithImpact(ctx context.Context, targetOA
 		return nil, nil, nil, err
 	}
 	cfg := s.cachedOfficialConfig(ctx, time.Now().UTC())
-	currentOAuthKey, _, _, _, _ := s.readManagedProviderConfig(ctx)
+	key, host, baseURL, _, _ := s.readManagedProviderConfig(ctx)
+	currentOAuthKey := resolveManagedRuntimeOAuthKey(key, host, baseURL)
 	officialChecked := false
 	officialReachable := false
 	isOfficialReachable := func() bool {
@@ -360,7 +361,8 @@ func (s *NativeService) accountsSwitchPreflight(ctx context.Context, input map[s
 		}
 	}
 
-	busySessions, impactItems, _, err := s.findBusySessionsWithImpact(ctx, row.OAuthKey)
+	key := resolveManagedRuntimeOAuthKey(row.OAuthKey, row.OAuthHost, row.BaseURL)
+	busySessions, impactItems, _, err := s.findBusySessionsWithImpact(ctx, key)
 	if err != nil {
 		return AccountSwitchPreflight{}, err
 	}

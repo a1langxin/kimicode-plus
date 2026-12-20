@@ -1,12 +1,12 @@
 # 任务总览交接
 
-`kimicode-plus.cockpit` · `1.0.9` · API v2 inline · 最低核心 `0.2.15`。官方按需签名安装，支持独立热更。发布包包含 `plugin.json`、`LICENSE` 和生成的 `renderer.js`，发布说明与本指南不进入运行时摘要。
+`kimicode-plus.cockpit` · `1.0.10` · API v2 inline · 最低核心 `0.2.15`。官方按需签名安装，支持独立热更。发布包包含 `plugin.json`、`LICENSE` 和生成的 `renderer.js`，发布说明与本指南不进入运行时摘要。
 
 ## 维护入口
 
 | 目录 | 职责 |
 | --- | --- |
-| [`../cockpit-src/src/model/`](../cockpit-src/src/model/) | 会话、任务进展、审批、Guard 告警归类，`stall-policy.js` 在两插件构建时内联 |
+| [`../cockpit-src/src/model/`](../cockpit-src/src/model/) | 会话、任务进展、审批、Guard 告警归类，从 `plugins/build/shared/` 内联会话和停滞规则 |
 | [`../cockpit-src/src/services/`](../cockpit-src/src/services/) | 任务与会话 RPC、回合与活动归因、HUD 测量、设置和存储 |
 | [`../cockpit-src/src/state/`](../cockpit-src/src/state/) | 单飞刷新、带序列的任务事件、按键更新和挂载生命周期 |
 | [`../cockpit-src/src/ui/`](../cockpit-src/src/ui/) | 主区/右栏、悬浮窗、HUD、卡片和空态 |

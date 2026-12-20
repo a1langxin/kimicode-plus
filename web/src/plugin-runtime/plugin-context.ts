@@ -1,4 +1,5 @@
 import type { ActivatingEntry, ActivationInstance } from "./activation-state.js";
+import { createAssetApi } from "./asset-api.js";
 import type { createCommands } from "./commands.js";
 import type { createNavigation } from "./navigation.js";
 import type { createRuntimeReports, FaultOrigin } from "./runtime-reports.js";
@@ -14,9 +15,11 @@ import { createAttachmentsApi, createNetworkApi, createStorageApi } from "./data
 import { createPlanningApis, createSessionApis } from "./session-api.js";
 import { createEventPump } from "./event-pump.js";
 import { createSharedReads } from "./shared-reads.js";
-import { createRedactor, type BridgeCallOptions, type PluginContext, type PluginHostInfo, type PluginIdentity } from "./context.js";
+import { createRedactor, PluginError, type BridgeCallOptions, type PluginContext, type PluginHostInfo, type PluginIdentity } from "./context.js";
 import { DecorationHub } from "./decoration.js";
 import { createUIKit } from "./ui/kit.js";
+
+const cleanupActions = new Set(["attachments.release", "commands.unregister", "recovery.unwatch", "sessions.unwatch"]);
 
 interface ContextServices {
   host: PluginHostInfo;
@@ -49,9 +52,28 @@ export function createPluginContexts(options: RuntimeOptions, services: ContextS
     const { scope } = instance;
     const isLive = () => isInstanceLive(instance);
     const activationOrigin: FaultOrigin = { kind: "activation", instance };
+    const authorize = reads.forPlugin(isLive);
+    const lifetime = new AbortController();
+    const disabled = () => new PluginError(409, "PLUGIN_DISABLED", "插件已停用");
+    scope.add(() => lifetime.abort(disabled()));
     const bridge = createBridge({
       token, granted, request: options.request,
-      afterAuthorization: reads.forPlugin(isLive),
+      async afterAuthorization(action, params, caller, send) {
+        if (action === "tasks.unwatch" || (cleanupActions.has(action) && !lifetime.signal.aborted)) {
+          return authorize(action, params, caller, send);
+        }
+        if (!isLive()) throw disabled();
+        if (action === "tasks.watch") return authorize(action, params, caller, send);
+        const signal = caller ? AbortSignal.any([caller, lifetime.signal]) : lifetime.signal;
+        try {
+          const value = await authorize(action, params, signal, send);
+          if (!isLive()) throw disabled();
+          return value;
+        } catch (error) {
+          if (!isLive()) throw disabled();
+          throw error;
+        }
+      },
     });
     // The plugin sees the API version its own manifest declares, not the newest
     // one this host supports: a v1 plugin must not be told it is v2.
@@ -105,6 +127,7 @@ export function createPluginContexts(options: RuntimeOptions, services: ContextS
 
     const net = createNetworkApi(bridge, granted);
     const storage = createStorageApi(bridge, granted);
+    const assets = createAssetApi(options.readAsset, id, lifetime.signal, isLive);
     const builtContext: PluginContext = {
       plugin: identity,
       host,
@@ -153,6 +176,7 @@ export function createPluginContexts(options: RuntimeOptions, services: ContextS
         }
         : undefined,
       storage,
+      ...(assets ? { assets } : {}),
       log(level, message) {
         if (level === "error") console.error(`[plugin:${id}]`, message);
         else if (level === "warn") console.warn(`[plugin:${id}]`, message);

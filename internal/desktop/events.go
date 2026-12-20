@@ -10,7 +10,8 @@ import (
 )
 
 type Event struct {
-	weight   int    // private retention accounting; never sent to readers
+	weight   int32
+	domain   snapshotDomain
 	Sequence int64  `json:"sequence"`
 	Scope    string `json:"scope"`
 	Value    any    `json:"value"`
@@ -24,17 +25,19 @@ type EventPage struct {
 }
 
 type EventBus struct {
-	bytes        [2]int
-	lost         map[string]int64
-	floor        int64
-	recoverViews func(*EventPage, int64, map[string]bool)
-	mu           sync.Mutex
-	bootID       string
-	next         int64
-	events       []Event
-	notify       chan struct{}
-	closed       chan struct{}
-	once         sync.Once
+	bytes          [2]int
+	evictedThrough [2]int64
+	lost           map[string]int64
+	latest         map[snapshotKey]int64
+	floor          int64
+	recoverViews   func(*EventPage, int64, map[string]bool)
+	mu             sync.Mutex
+	bootID         string
+	next           int64
+	events         []Event
+	notify         chan struct{}
+	closed         chan struct{}
+	once           sync.Once
 }
 
 func newEventBusBootID() string {
@@ -68,12 +71,20 @@ func (b *EventBus) Close() {
 // a statement, so the return value is optional; an activity event that must name
 // its own sequence uses it.
 func (b *EventBus) Publish(scope string, value any) int64 {
-	weight := 64 + len(scope) + eventWeight(value)
+	return b.publish(scope, value, orderedEvent)
+}
+
+func (b *EventBus) PublishSnapshot(scope string, value any) int64 {
+	return b.publish(scope, value, replaceableSnapshot)
+}
+
+func (b *EventBus) publish(scope string, value any, domain snapshotDomain) int64 {
+	weight := int32(min(eventFootprint(scope, value), historyBudget+1))
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.next++
 	sequence := b.next
-	b.retain(Event{Sequence: sequence, Scope: scope, Value: value, weight: weight})
+	b.retain(Event{Sequence: sequence, Scope: scope, Value: value, weight: weight, domain: domain})
 	close(b.notify)
 	b.notify = make(chan struct{})
 	return sequence

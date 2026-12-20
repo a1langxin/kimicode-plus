@@ -121,7 +121,7 @@ func appendTurnMessages(messages []NativeMessage, turn NativeTurn, memo *turnPro
 		message := NativeMessage{ID: id, TurnID: turn.TurnID, At: item.CreatedAt}
 		reasoning := item.reasoningText()
 		switch item.Type {
-		case "user_message", "assistant_message":
+		case "user", "user_message", "assistant_message":
 			message.Role = "user"
 			if item.Type == "assistant_message" {
 				message.Role = "assistant"
@@ -244,7 +244,7 @@ func turnApprovalsWithInteractions(turns []NativeTurn, interactions map[string]N
 			continue
 		}
 		for _, item := range turn.Items {
-			if item.Type != "tool_call" || item.InteractionID == "" || item.Status == "ended" || seen[item.InteractionID] {
+			if item.Type != "tool_call" || item.InteractionID == "" || terminalItem(item) || seen[item.InteractionID] {
 				continue
 			}
 			interaction, hasLive := interactions[item.InteractionID]
@@ -259,7 +259,10 @@ func turnApprovalsWithInteractions(turns []NativeTurn, interactions map[string]N
 				continue
 			}
 			if item.InputText != "" && !approval.pendingPlan {
-				approval.Detail = boundedText(item.InputText, 4000)
+				approval.Detail = item.InputText
+				if item.Input != nil {
+					approval.Detail = boundedText(item.InputText, 4000)
+				}
 			}
 			approval.ToolCallID = item.ItemID
 			approval.ToolName = item.Name

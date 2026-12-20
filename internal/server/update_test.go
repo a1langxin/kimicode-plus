@@ -52,6 +52,9 @@ func TestUpdateRoutesAndNativeActionsShareManager(t *testing.T) {
 	if err := json.Unmarshal(res.Body.Bytes(), &status); err != nil || res.Code != http.StatusOK || status.CurrentVersion != Version || status.State != updater.Failed {
 		t.Fatalf("status: %d %s, %v", res.Code, res.Body, err)
 	}
+	if res := request(http.MethodPost, path+"auto-check", token, `{"enabled":true}`); res.Code != http.StatusNotFound {
+		t.Fatalf("retired auto-check route: %d %s", res.Code, res.Body)
+	}
 	if res := request(http.MethodPost, path+"check", token, ""); res.Code != http.StatusBadGateway || !strings.Contains(res.Body.String(), "owner/repo") {
 		t.Fatalf("check: %d %s", res.Code, res.Body)
 	}

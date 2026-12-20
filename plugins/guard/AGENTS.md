@@ -1,12 +1,12 @@
 # 防卡死提醒交接
 
-`kimicode-plus.guard` · `1.0.5` · API v2 inline · 最低核心 `0.2.15`。官方按需签名安装，支持独立热更。发布包包含 `plugin.json`、`LICENSE` 和生成的 `renderer.js`，发布说明与本指南不进入运行时摘要。
+`kimicode-plus.guard` · `1.0.6` · API v2 inline · 最低核心 `0.2.15`。官方按需签名安装，支持独立热更。发布包包含 `plugin.json`、`LICENSE` 和生成的 `renderer.js`，发布说明与本指南不进入运行时摘要。
 
 ## 维护入口
 
 | 目录 | 职责 |
 | --- | --- |
-| [`../guard-src/src/model/`](../guard-src/src/model/) | 后台任务、工具循环和缓存命中下降判定，共用 Cockpit 的停滞规则 |
+| [`../guard-src/src/model/`](../guard-src/src/model/) | 后台任务、工具循环和缓存命中下降判定，和任务总览从 `plugins/build/shared/` 内联同一套停滞规则 |
 | [`../guard-src/src/services/`](../guard-src/src/services/) | RPC 截止和取消、Cockpit 命令退避、配置和人工处置 |
 | [`../guard-src/src/state/`](../guard-src/src/state/) | 轮询与实时事件共同使用任务观察表，按覆盖情况更新告警 |
 | [`../guard-src/src/ui/`](../guard-src/src/ui/) | 右栏、独立提醒条、上手文案和结果空态 |

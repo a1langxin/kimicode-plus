@@ -155,6 +155,107 @@ var v0227UpdateHistoricDigests = map[string]struct{ version, digest string }{
 	"kimicode-plus.tweaks":  {"2.0.4", "e5a9c2d39566c6852ff2f934671b2d3159aa9128fd0734b52c7adab4d3b3c74c"},
 }
 
+var v0231UpdateHistoricDigests = map[string][]struct{ version, digest string }{
+	"kimicode-plus.browser-ext": {
+		{"1.0.3", "04b146a1259c6155ec6dddd09168835a1a2a317a37e76b0543ace189a7bdc9dd"},
+		{"1.0.2", "f326fb787a5813757961afde574428da3fd0a33f797b9fb92525907997cd6110"},
+		{"1.0.1", "8cd1e5a1522ea819e59ca0d6aeb8cdea7cda1f715e67fc6e1ed3148d25b0400b"},
+		{"1.0.0", "eb2926729e45d2fc1d3d4c5f194b250c749e5fcec78f2968a81c262dfa9d0ecf"},
+	},
+	"kimicode-plus.agent-config": {
+		{"1.0.6", "9c01a986fed1173021b703dee1e0e24793a2155b381a75b749a9142acd9ef3d0"},
+		{"1.0.6", "d113b82888ffaddc660491a98119d1ee3f38961ba43aa1e51da546051cbe707f"},
+		{"1.0.4", "0b1c3d00d63699693b0aafd1822c37db6021cb5b6a8005fea1af29a5223dfa43"},
+		{"1.0.5", "1dcdabb406b8e272c8a76a9ff4e64cec5156a34f454809a8a6a24eb4c435494a"},
+		{"1.0.3", "177f464aa1eadf10d9c58d86a5e5e978e153579946d7d4082bf2af43aeb08266"},
+		{"1.0.4", "9f396f78d5b3027507d16521f2b249bc7a4237ebc71f46722bd5f964a2124a21"},
+		{"1.0.4", "7de3592332b422aca18fdab7ef8d67aff99d7b8b024406c01d8c869eba2bfe79"},
+	},
+	"kimicode-plus.diagnostics": {
+		{"1.0.3", "875f27a0295f075439770fc3f935670228e129bf681795fbb70e766adcb2a7ae"},
+	},
+	"kimicode-plus.ledger": {
+		{"1.0.4", "b438abb2427c78933a8348706f8bbdc9521c32e3ca8fc1257d247ce801942b5d"},
+	},
+	"kimicode-plus.pass": {
+		{"1.0.4", "42b2c794c3e8771052b171d3e3afa624cab6a914c250dca43527a5d0ff77a28c"},
+	},
+	"kimicode-plus.profiles": {
+		{"1.0.3", "06869b95b2e685752b33766b37c511051238d0ddd46fa1d632521bfc3aa74c2f"},
+		{"1.0.4", "bc4fb45cb7f6370d863eba991c58ad6eefabeafd0e6dfe6406cbfce219db0cfc"},
+	},
+	"kimicode-plus.scheduler": {
+		{"1.1.4", "8864757ccf134e5994fa857b12086564faef8a047825ffbcb2c09a2481c19fcc"},
+	},
+	"kimicode-plus.worktree": {
+		{"1.0.2", "f85b26cbc52be0fc32e8e57d994319f1abefc74e60ac5659f1aaa7dbefb1a1af"},
+	},
+	"kimicode-plus.monitor": {
+		{"1.1.11", "a020e7bb732303dfb2ab97910dfa3c8fe1992440fe86d7e1f5d63517038b07af"},
+		{"1.1.10", "5670d4ca79a26c2d4f754c844146b006f8b1cdaf427daac03a4e66b3b3f0e09d"},
+		{"1.1.9", "944a5b965496db67d25f649f219d043c13bdea2fadeebf3258c6aa57074b87b6"},
+	},
+	"kimicode-plus.accounts": {
+		{"1.1.4", "b56877a9a1aa9ca634d84cbdc1b41df4b3d7e8ac7ad3cab9b4211b8b795e4736"},
+	},
+	"kimicode-plus.cache-guard": {
+		{"1.0.6", "0679ea6ce2f1b1fc65c8d6229ffdbdd20b13ebcede6ad08700388c855ba54a54"},
+		{"1.0.7", "55864d4db4fc3b803bab70b5570d61976e298daff44fa28db0fc342368bfe9cd"},
+	},
+	"kimicode-plus.notifier": {
+		{"1.1.4", "a810afea1e413ec12ced5af6159de3d9fe7bb77e00a8b289df9be50cad6edc7a"},
+		{"1.1.5", "4c72a1394aa8bd23d7fede02c372dc0cf209279f8ddc55859cf94b7ed83983f1"},
+	},
+	"kimicode-plus.snippets": {
+		{"1.0.3", "2fd283600912efbdd2c1707a0efdb12614638d6762e77822ea900f4c445a20a0"},
+	},
+	"kimicode-plus.cockpit": {
+		{"1.0.9", "1af6b1081b37af1acb76c965b74b8cfb56f37beccd1504a0553371b69ed9ee3b"},
+	},
+	"kimicode-plus.guard": {
+		{"1.0.5", "0ade379062ff96146cc3f9273251794ad384ba2e105a0e6110858d090a89abc4"},
+	},
+	"kimicode-plus.pet": {
+		{"1.0.6", "755b061c43fb0914af610790e904f0d6fd9b68e881ad9e576087242c65e58c8d"},
+	},
+	"kimicode-plus.relay": {
+		{"1.0.5", "f219b1f1943fe029b5e8bb83ff477ecb539a64b88738b875684585ba5e0dbfbc"},
+	},
+	"kimicode-plus.model-config": {
+		{"1.0.3", "c74889ff7b247ba68616f59df72819568740b22857ec5cb607c79ead76c0a779"},
+		{"1.0.4", "b700deae810abe81c0a8472edafa68956a31609185a52d7bc337d41e8b6447a8"},
+		{"1.0.5", "8ffe2a224effaee411347da5c5e50d461cd8351ad2c2b209adbbdef130d761c1"},
+		{"1.0.6", "636bd48d59d865539d591566875dcb734e2b04329e8e92ddf5f9d4d9926cb188"},
+		{"1.0.6", "e7607a49943bb7499b6e5ed3c3e5ed580f32b1ea52861bdca9983bc85f63af15"},
+	},
+}
+
+var v0232UpdateHistoricDigests = map[string][]struct{ version, digest string }{
+	"kimicode-plus.diagnostics": {
+		{"1.0.4", "f85050a6f4a913bbe1aa8b10e10d36bef45d3b51a9408bc0a7cbf604e99944f7"},
+		{"1.0.5", "8ab38443885bf0a0895914a7dddc6040c13ea7fc1d2f5ba80fab26736d31a5cb"},
+	},
+	"kimicode-plus.ledger": {
+		{"1.0.5", "037d3b60d341a67a7aed37111181c76cb605273dfd9b0256ba6d95e79f13d3aa"},
+		{"1.0.6", "e4fee8513881173c30cb443e8c807ef2ee120414bbf31aae29963d1dee682ec0"},
+	},
+	"kimicode-plus.pass": {
+		{"1.0.5", "96f5ef901955b2ca9a4d48da142002e5a96f41f8d51537cc4b9f04b9e26c49b7"},
+		{"1.0.6", "5db03d46494072eea089c66c6b336563c6d03cf7ba397749644c675e5b6b92c3"},
+	},
+	"kimicode-plus.planner": {
+		{"1.0.13", "46f8f3de86f59a84b31f283910395a336b5147c3ed88e9a953e24e1fc39f4798"},
+	},
+	"kimicode-plus.relay": {
+		{"1.0.6", "eea8dfbc3a9c56d8af161fd87a8bd7d02783a28c10bf87b2481ac42e01aaa6b9"},
+		{"1.0.7", "13c98b3ed6d471dfdce45601331e92989472470ec6a83eaedf556c7cc91ba6b0"},
+	},
+	"kimicode-plus.snippets": {
+		{"1.0.4", "5cfe397f6e26661ffd824c1985844b764f4de5f2b42df458517153844203461e"},
+		{"1.0.5", "98710ec51c5f201863fa9eb63d71a53380d342a0baaa8d5a0cab331e5d9ede22"},
+	},
+}
+
 // OfficialDigestSets returns the build-time allowlist of official plugin
 // content, as plugin id → {historic version → digests, current version →
 // digest}. A historic digest only blesses an install whose manifest still
@@ -165,6 +266,12 @@ func OfficialDigestSets() (map[string]map[string][]string, error) {
 	for _, item := range officialCatalog {
 		id := item.ID
 		versions := map[string][]string{item.Version: {CurrentOfficialDigests[id]}}
+		for _, previous := range v0232UpdateHistoricDigests[id] {
+			versions[previous.version] = append(versions[previous.version], previous.digest)
+		}
+		for _, previous := range v0231UpdateHistoricDigests[id] {
+			versions[previous.version] = append(versions[previous.version], previous.digest)
+		}
 		if previous, ok := v0216HistoricDigests[id]; ok {
 			versions[previous.version] = append(versions[previous.version], previous.digest)
 		}
@@ -197,14 +304,6 @@ func OfficialDigestSets() (map[string]map[string][]string, error) {
 		}
 		if previous, ok := v0226UpdateHistoricDigests[id]; ok {
 			versions[previous.version] = append(versions[previous.version], previous.digest)
-		}
-		if id == "kimicode-plus.agent-config" {
-			versions["1.0.5"] = []string{"1dcdabb406b8e272c8a76a9ff4e64cec5156a34f454809a8a6a24eb4c435494a"}
-			versions["1.0.3"] = []string{"177f464aa1eadf10d9c58d86a5e5e978e153579946d7d4082bf2af43aeb08266"}
-			versions["1.0.4"] = []string{
-				"9f396f78d5b3027507d16521f2b249bc7a4237ebc71f46722bd5f964a2124a21",
-				"7de3592332b422aca18fdab7ef8d67aff99d7b8b024406c01d8c869eba2bfe79",
-			}
 		}
 		if previous, ok := v0227UpdateHistoricDigests[id]; ok {
 			versions[previous.version] = append(versions[previous.version], previous.digest)

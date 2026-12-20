@@ -7,6 +7,9 @@
 
 import type { PluginRedactor } from "./redact.js";
 
+import type { PluginBlobData, PluginBlobListResult, PluginBlobMeta, PluginNetDownloadInit, PluginNetDownloadResult, ProxyRequestInit, ProxyResponse } from "./data-types.js";
+
+export * from "./data-types.js";
 export * from "./redact.js";
 
 export type SlotName =
@@ -77,11 +80,11 @@ export type PluginCapabilityName =
   | "mcp:probe"
   | "automation:manage"
   | "workspace:read"
+  | "extbridge:manage"
   | "storage"
   | "storage:blob"
   | "net:https"
-  | `net:${string}`
-  | `credentials:${string}`;
+  | `net:${string}` | `credentials:${string}`;
 
 export type PluginExecutionMode = "inline" | "sandbox";
 
@@ -558,64 +561,6 @@ export interface DecorationHandle extends Disposable {
   update?(info: BlockInfo): void;
 }
 
-export interface ProxyResponse {
-  status: number;
-  headers: Record<string, string>;
-  body: string;
-  url: string;
-  redirectTo?: string;
-}
-
-export interface ProxyRequestInit {
-  method?: string;
-  headers?: Record<string, string>;
-  body?: string;
-  /**
-   * A credential name from `credentials:<name>`. The core injects the plaintext
-   * into the outbound request; the plugin never sees the value.
-   */
-  credential?: string;
-  credentialHeader?: string;
-  credentialPrefix?: string;
-}
-
-export interface PluginBlobMeta {
-  id: string;
-  name: string;
-  contentType: string;
-  size: number;
-  sha256: string;
-  createdAt: string;
-}
-
-export interface PluginBlobData extends PluginBlobMeta {
-  dataBase64: string;
-}
-
-export interface PluginBlobListResult {
-  items: PluginBlobMeta[];
-  totalBytes: number;
-  quotaBytes: number;
-  maxCount?: number;
-}
-
-export interface PluginNetDownloadInit {
-  name?: string;
-  contentType?: string;
-  headers?: Record<string, string>;
-  credential?: string;
-  credentialHeader?: string;
-  credentialPrefix?: string;
-}
-
-export interface PluginNetDownloadResult {
-  status: number;
-  headers: Record<string, string>;
-  url: string;
-  redirectTo?: string;
-  blob?: PluginBlobMeta | null;
-}
-
 export interface SessionWatchOptions {
   agentIds?: string[];
 }
@@ -678,12 +623,9 @@ export interface PluginContext {
   plugin: PluginIdentity;
   readonly host?: PluginHostInfo;
   redact?: PluginRedactor;
-  core: { request<T = unknown>(action: string, params?: unknown): Promise<T> };
-  /**
-   * The session the host currently shows, or "" when it has none. Only the id is
-   * exposed: counters are read through metrics:read, and the transcript still
-   * requires sessions:read. Use it to pick which session's metrics to ask for.
-   */
+  /** Inline plugins may cancel core requests with a signal. */
+  core: { request<T = unknown>(action: string, params?: unknown, callOptions?: BridgeCallOptions): Promise<T> };
+  /** Focused session ID, or "". Counters and transcripts require metrics:read and sessions:read respectively. */
   activeSessionId(): string;
   events: { on(name: string, listener: (payload: unknown) => void): Disposable };
   ui: {
@@ -728,6 +670,11 @@ export interface PluginContext {
     };
   };
   log(level: "info" | "warn" | "error", message: string): void;
+  /** Read files bundled under this plugin’s own assets/ directory. */
+  assets?: {
+    readText(path: string, callOptions?: BridgeCallOptions): Promise<string>;
+    readDataURL(path: string, mimeType: string, callOptions?: BridgeCallOptions): Promise<string>;
+  };
   /** Register a teardown that runs when the plugin is disabled or the host closes. */
   onDispose(cleanup: () => void): void;
 

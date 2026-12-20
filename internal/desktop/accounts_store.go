@@ -195,20 +195,7 @@ func (s *NativeService) upsertAccountWithSecret(ctx context.Context, profile *Ac
 	nextVersion := nextCredentialVersion()
 	newRef := accountVaultRefForVersion(id, nextVersion)
 	oldRef := accountVaultRefForVersion(id, existing.CredentialVersion)
-	cleanOAuthKey := sanitizeOAuthKey(oauthKey)
-	if !isNew && strings.TrimSpace(existing.OAuthKey) != "" && sanitizeOAuthKey(existing.OAuthKey) != defaultManagedOAuthKey {
-		if cleanOAuthKey == defaultManagedOAuthKey || cleanOAuthKey == "" {
-			cleanOAuthKey = sanitizeOAuthKey(existing.OAuthKey)
-		}
-	}
-	if cleanOAuthKey == "" || cleanOAuthKey == defaultManagedOAuthKey {
-		cleanOAuthKey = "kimi-code-" + id
-	} else if s.db != nil {
-		var ownerUserID string
-		if qErr := s.db.QueryRowContext(ctx, `SELECT user_id FROM kimi_accounts WHERE oauth_key=? AND user_id <> ? LIMIT 1`, cleanOAuthKey, profile.UserID).Scan(&ownerUserID); qErr == nil && ownerUserID != "" {
-			cleanOAuthKey = "kimi-code-" + id
-		}
-	}
+	cleanOAuthKey := resolveManagedRuntimeOAuthKey(oauthKey, oauthHost, baseURL)
 	secretPayload, err := json.Marshal(storedKimiAccountSecret{
 		RawCredential: json.RawMessage(rawCred),
 		OAuthKey:      cleanOAuthKey,

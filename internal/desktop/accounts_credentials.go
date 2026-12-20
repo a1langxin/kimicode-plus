@@ -2,17 +2,14 @@ package desktop
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 
 	"enhancedkimi/internal/credentials"
 	"enhancedkimi/internal/platform"
@@ -111,70 +108,12 @@ func (s *NativeService) kimiCredentialPath(oauthKey string) (string, error) {
 	return filepath.Join(s.kap.Home(), "credentials", key+".json"), nil
 }
 
-func (s *NativeService) kimiOAuthLockDir(oauthKey string) string {
-	if s.kap == nil || strings.TrimSpace(s.kap.Home()) == "" {
-		return ""
-	}
-	key := sanitizeOAuthKey(oauthKey)
-	return filepath.Join(s.kap.Home(), "oauth", key+".lock")
-}
-
-func (s *NativeService) waitForOAuthRefreshLock(ctx context.Context, oauthKey string) {
-	lockDir := s.kimiOAuthLockDir(oauthKey)
-	if lockDir == "" {
-		return
-	}
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		info, err := os.Stat(lockDir)
-		if err != nil {
-			return
-		}
-		if time.Since(info.ModTime()) > 5*time.Second {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
-}
-
 func writeFileAtomic0600(target string, data []byte) error {
 	dir := filepath.Dir(target)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	var suffix [8]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
-		return err
-	}
-	tmp := fmt.Sprintf("%s.tmp.%d.%s", target, os.Getpid(), hex.EncodeToString(suffix[:]))
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	writeErr := func() error {
-		if _, err := f.Write(data); err != nil {
-			return err
-		}
-		if err := f.Sync(); err != nil {
-			return err
-		}
-		return f.Close()
-	}()
-	if writeErr != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return writeErr
-	}
-	_ = os.Chmod(tmp, 0o600)
-	if err := platform.RetryFileOperation(func() error { return os.Rename(tmp, target) }); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return platform.AtomicPrivateFile(target, data)
 }
 
 func writeAccountSwitchBackup(path string, data []byte) error {

@@ -120,10 +120,11 @@ func TestLocalUpdateSuiteAndBundledConsent(t *testing.T) {
 		t.Fatal(p, err)
 	}
 	m = reopen(t, m, root, allow)
+	files["plugin.json"] = []byte(strings.Replace(manifest, `"version":"1.0.0"`, `"version":"1.0.1"`, 1))
 	if err := m.ReleaseBundled(ctx, bundles); err != nil {
 		t.Fatal(err)
 	}
-	if p := m.Get2(id); p.Official || !p.Enabled || p.Source != SourceLocal || localRow(t, m).Changed {
+	if p := m.Get2(id); p.Official || !p.Enabled || p.Source != SourceLocal || p.Version != row.Version || localRow(t, m).Changed {
 		t.Fatal(p)
 	}
 	writePluginDir(t, src, manifest, map[string]string{"renderer.js": "next"})

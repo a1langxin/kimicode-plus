@@ -335,8 +335,8 @@ test("renderer cleanup before post-mount bindings never throws TDZ and tears dow
     let closedChannels = 0;
     let activePluginRuntimes = 0;
     let disposedPluginRuntimes = 0;
-    let activeUpdateSubs = 0;
-    let unsubscribedUpdates = 0;
+    let activePluginSubs = 0;
+    let unsubscribedPlugins = 0;
     let holdFeatures = false;
     const gate: { release?: () => void; blocked?: () => void } = {};
     let featuresGate = new Promise<void>(resolve => { gate.blocked = resolve; });
@@ -346,8 +346,8 @@ test("renderer cleanup before post-mount bindings never throws TDZ and tears dow
       onChannelClose() { activeChannels -= 1; closedChannels += 1; },
       onPluginCreate() { activePluginRuntimes += 1; },
       onPluginDispose() { activePluginRuntimes -= 1; disposedPluginRuntimes += 1; },
-      onSubOpen(scope: string) { if (scope === "update") activeUpdateSubs += 1; },
-      onSubClose(scope: string) { if (scope === "update") { activeUpdateSubs -= 1; unsubscribedUpdates += 1; } },
+      onSubOpen(scope: string) { assert.notEqual(scope, "update"); if (scope === "plugins") activePluginSubs += 1; },
+      onSubClose(scope: string) { if (scope === "plugins") { activePluginSubs -= 1; unsubscribedPlugins += 1; } },
     };
 
     const moduleSource = [
@@ -518,14 +518,14 @@ test("renderer cleanup before post-mount bindings never throws TDZ and tears dow
     assert.equal(activeChannels, 1);
     assert.equal(activeStyles, 1);
     assert.equal(activePluginRuntimes, 1);
-    assert.equal(activeUpdateSubs, 1);
+    assert.equal(activePluginSubs, 1);
     await currentUI()!.remove();
     assert.equal(activeChannels, 0);
     assert.equal(activeStyles, 0);
     assert.equal(activePluginRuntimes, 0);
     assert.equal(disposedPluginRuntimes, 1);
-    assert.equal(activeUpdateSubs, 0);
-    assert.equal(unsubscribedUpdates, 1);
+    assert.equal(activePluginSubs, 0);
+    assert.equal(unsubscribedPlugins, 1);
     assert.equal(listenerCount(docListeners), 0);
     assert.equal(listenerCount(winListeners), 0);
     assert.equal(currentUI(), undefined);
@@ -828,7 +828,7 @@ type KctReportFixture = {
   needsConfirmation: boolean;
 };
 
-const kctMigration = extract("src/components/PluginSettings.tsx", ["resolveKctMigrationView", "bindKctMigrationReload"]) as {
+const kctMigration = extract("src/components/KctMigrationPanel.tsx", ["resolveKctMigrationView", "bindKctMigrationReload"]) as {
   resolveKctMigrationView(input: {
     report: KctReportFixture | null;
     confirmResult: { report: KctReportFixture; message?: string } | null;

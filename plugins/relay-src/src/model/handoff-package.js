@@ -20,9 +20,24 @@ const SECTION_NAMES = {
   verification: /验证|测试|检查|验收|verification|tests?|checks?|validation/i,
   risks: /风险|待办|未决|遗留|限制|risks?|open issues?|limitations?|follow.up/i,
 };
-const FILE_PATH = /(?:^|[\s`[(（])(?:[\w.@+-]+[\\/])+[\w.@+\-]+(?:[:#]\w+)?|`[^`\n]+\.[a-z0-9]{1,12}(?::\d+)?`/i;
+const PATH_CHAR = String.raw`[\p{L}\p{N}_.@+\-]`;
+const EXPLICIT_PATH = new RegExp(String.raw`(?:^|[\s\x60[(（])(?:(?:[a-z]:|\.{1,2})[\\/]${PATH_CHAR}|\\\\[^\\/\s]+[\\/][^\\/\s])`, "iu");
+const RELATIVE_PATH = /(?:^|[\s\x60[(（])(?:[\w.@+-]+[\\/])+[\w.@+-]/i;
+const PATH_SEPARATOR = new RegExp(String.raw`(?<=${PATH_CHAR})[\\/](?=${PATH_CHAR})`, "gu");
+const FILE_AFTER_SLASH = new RegExp(String.raw`(?:${PATH_CHAR}+[ \t]+)*${PATH_CHAR}*\.[a-z0-9]{1,12}`, "iuy");
+const BACKTICK_PATH = /`[^`\n]+\.[a-z0-9]{1,12}(?::\d+)?`/i;
 const CHECK_COMMAND = /\b(?:go\s+(?:test|vet|build)|(?:npm|pnpm|yarn)\s+(?:test|run|build)|(?:node\s+--test)|pytest|cargo\s+test|make\s+(?:test|check)|tsc\b)|\b(?:passed|failed|passing|failures?)\b|测试通过|检查通过|全部通过|用例失败/i;
 const RISK = /(?:风险|仍需|待核对|未解决|未验证|未运行|遗留|阻塞|仍待|待处理|尚未|needs review|not tested|remaining risk)/i;
+
+function hasFilePath(text) {
+  if (EXPLICIT_PATH.test(text) || RELATIVE_PATH.test(text) || BACKTICK_PATH.test(text)) return true;
+  for (const { 0: separator, index } of text.matchAll(PATH_SEPARATOR)) {
+    if (separator === "\\") return true;
+    FILE_AFTER_SLASH.lastIndex = index + 1;
+    if (FILE_AFTER_SLASH.test(text)) return true;
+  }
+  return false;
+}
 
 export function buildHandoffPackage({ goal = "", outputText = "", sessionId = "", turnId = "", attribution = "", truncated = false, tools = [] } = {}) {
   const evidence = { conclusions: [], files: [], verification: [], risks: [] };
@@ -45,13 +60,14 @@ export function buildHandoffPackage({ goal = "", outputText = "", sessionId = ""
       }
       if (code && section !== "verification") continue;
       if (section) evidence[section].push(text);
-      if (FILE_PATH.test(text) && section !== "files") evidence.files.push(text);
+      const hasPath = hasFilePath(text);
+      if (hasPath && section !== "files") evidence.files.push(text);
       if (CHECK_COMMAND.test(text)) {
         declaredVerified ||= /通过|失败|未运行|未执行|成功|\b(?:passed|failed|success|ok)\b/i.test(text);
         if (section !== "verification") evidence.verification.push(text);
       }
       if (RISK.test(text) && section !== "risks") evidence.risks.push(text);
-      if (!section && !code && !FILE_PATH.test(text) && !CHECK_COMMAND.test(text) && !RISK.test(text) && evidence.conclusions.length < 2) evidence.conclusions.push(text);
+      if (!section && !code && !hasPath && !CHECK_COMMAND.test(text) && !RISK.test(text) && evidence.conclusions.length < 2) evidence.conclusions.push(text);
     }
   }
   const seenCommands = new Set();

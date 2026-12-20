@@ -156,7 +156,7 @@ jobs:
           # bundle --check：web/ 的 node_modules 已装好 esbuild，无需重新构建前端
           run_stage bundle node plugins/monitor-src/build/bundle.mjs --check
           if [ "$FAILED" -eq 0 ]; then
-            run_stage web bash -c 'cd web && npm run test:build && node --test .test-build/web/tests/monitor-plugin.test.js'
+            run_stage web bash -c 'cd web && npm run test:build && TZ=UTC node --test .test-build/web/tests/{monitor-plugin,monitor-bundle,monitor-lazy-audit,monitor-history,plugin-monitor-v2,plugin-runtime-lifecycle-audit}.test.js && TZ=Asia/Shanghai node --test .test-build/web/tests/monitor-history.test.js'
           fi
           if [ "$FAILED" -eq 0 ]; then
             run_stage go go test -count=1 ./internal/plugins -run 'Monitor|Bundled'

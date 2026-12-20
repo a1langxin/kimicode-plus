@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -137,7 +136,9 @@ func (s *NativeService) accountsList(ctx context.Context, input map[string]any) 
 	}
 
 	if refreshQuota, _ := input["refreshQuota"].(bool); refreshQuota && unlocked {
-		_, _ = s.accountsRefreshQuotasWithProfile(ctx, currentUserID, profile)
+		if _, err := s.accountsRefreshQuotas(ctx, currentUserID); err != nil {
+			return AccountsState{}, err
+		}
 	}
 
 	rows, err := s.loadAccountRows(ctx)
@@ -265,14 +266,10 @@ func (s *NativeService) saveCurrentAccountLocked(ctx context.Context, labelOverr
 		}
 		return AccountSummary{}, errors.New(firstNonEmpty(msg, "当前未登录 Kimi Code 订阅账号，请先登录"))
 	}
-	credPath, err := s.kimiCredentialPath(oauthKey)
+	oauthKey = resolveManagedRuntimeOAuthKey(oauthKey, oauthHost, baseURL)
+	rawCred, err := s.readOAuthCredential(ctx, oauthKey)
 	if err != nil {
-		return AccountSummary{}, err
-	}
-	s.waitForOAuthRefreshLock(ctx, oauthKey)
-	rawCred, err := os.ReadFile(credPath)
-	if err != nil {
-		return AccountSummary{}, errors.New("未读取到当前 Kimi Code 登录凭据文件，请确认已登录")
+		return AccountSummary{}, fmt.Errorf("读取当前 Kimi Code 登录凭据失败：%w", err)
 	}
 	fields, err := parseRawTokenFields(rawCred)
 	if err != nil {
@@ -323,9 +320,11 @@ func (s *NativeService) accountsBeginAdd(ctx context.Context, input map[string]a
 	previousUserID := ""
 	if profile, _, _ := s.readOfficialUserInfo(ctx); profile != nil {
 		previousUserID = profile.UserID
-		if saved, err := s.saveCurrentAccountLocked(ctx, ""); err == nil {
-			savedCurrent = &saved
+		saved, err := s.saveCurrentAccountLocked(ctx, "")
+		if err != nil {
+			return nil, fmt.Errorf("添加前保存当前账号失败：%w", err)
 		}
+		savedCurrent = &saved
 	}
 	flow := &AccountAddFlow{
 		Active:           true,
@@ -378,21 +377,16 @@ func (s *NativeService) accountsCompleteAdd(ctx context.Context, input map[strin
 			return map[string]any{"completed": false, "reason": "当前登录账号与待重新登录的目标账号不一致，请使用原账号登录"}, nil
 		}
 		if flow.reloginTokenHash != "" {
-			oauthKey, _, _, exists, cfgErr := s.readManagedProviderConfig(ctx)
+			key, host, baseURL, exists, cfgErr := s.readManagedProviderConfig(ctx)
 			if cfgErr != nil || !exists {
 				return map[string]any{"completed": false, "reason": "无法读取官方账号配置"}, nil
 			}
-			credPath, err := s.kimiCredentialPath(oauthKey)
+			rawCred, err := s.readOAuthCredential(ctx, resolveManagedRuntimeOAuthKey(key, host, baseURL))
 			if err != nil {
 				return nil, err
 			}
-			s.waitForOAuthRefreshLock(ctx, oauthKey)
-			if rawCred, readErr := os.ReadFile(credPath); readErr == nil {
-				if fields, parseErr := parseRawTokenFields(rawCred); parseErr == nil && !tokenIsRevokedOrEmpty(fields) {
-					if tokenFieldsDigest(fields) == flow.reloginTokenHash {
-						return map[string]any{"completed": false, "reason": "当前凭据令牌尚未更新，请先完成重新登录"}, nil
-					}
-				}
+			if fields, parseErr := parseRawTokenFields(rawCred); parseErr == nil && !tokenIsRevokedOrEmpty(fields) && tokenFieldsDigest(fields) == flow.reloginTokenHash {
+				return map[string]any{"completed": false, "reason": "当前凭据令牌尚未更新，请先完成重新登录"}, nil
 			}
 		}
 	}

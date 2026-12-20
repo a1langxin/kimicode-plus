@@ -2,8 +2,14 @@ import { validateProfile } from "../model/profile-diff.js";
 import { formatTimeout } from "../model/timeout.js";
 import { el, createSvg, formatDateTime, ICONS, DECISION_LABELS, SCOPE_LABELS } from "./common.js";
 
-export function createPreview({ state, renderListView, formatModelLabel, notifyUI, evaluateWorkspace,
+export function createPreview({ state, renderListView, notifyUI, evaluateWorkspace,
   executeProfileApply, retryWithLatestBaseline, openEditEditor }) {
+  function formatModelLabel(key) {
+    if (!key) return "未设置";
+    const found = state.modelIndex.get(key);
+    return found ? `${found.displayName} (${found.key})` : key;
+  }
+
   function renderPoolSummaryText(entries, defaultModel, timeoutMs, maxSteps) {
     const parts = [];
     if (!entries || entries.length === 0) {

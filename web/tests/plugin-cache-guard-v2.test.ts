@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
-import { FakeDocument, FakeElement, type FakeEvent } from "./helpers/fake-dom.js";
+import { Document, type Element, event, text, one, button, until } from "./helpers/cache-guard-dom.js";
 
 type Data = Record<string, unknown>;
 type Dispose = () => void;
@@ -20,83 +20,6 @@ function deferred<T = unknown>() {
   let reject!: (cause: Error) => void;
   const promise = new Promise<T>((onResolve, onReject) => { resolve = onResolve; reject = onReject; });
   return { promise, resolve, reject };
-}
-
-class Element extends FakeElement {
-  declare ownerDocument: Document;
-  value = "";
-  title = "";
-  disabled = false;
-  readOnly = false;
-  scrollTop = 0;
-
-  override append(...nodes: Array<FakeElement | string>) {
-    super.append(...nodes.map(node => {
-      if (typeof node !== "string") return node;
-      const text = this.ownerDocument.createElement("#text");
-      text.textContent = node;
-      return text;
-    }));
-  }
-
-  getRootNode() { return this.ownerDocument; }
-  getBoundingClientRect() { return { width: 120, height: 24, bottom: 720, top: 696, left: 480, right: 600 }; }
-  focus() {
-    if (this.ownerDocument.activeElement === this) return;
-    this.ownerDocument.activeElement?.blur();
-    this.ownerDocument.activeElement = this;
-    this.dispatchEvent(event("focus"));
-  }
-  blur() {
-    if (this.ownerDocument.activeElement !== this) return;
-    this.ownerDocument.activeElement = null;
-    this.dispatchEvent(event("blur"));
-  }
-  override click() {
-    if (this.isConnected && !this.disabled) super.click();
-  }
-}
-
-class Document extends FakeDocument {
-  activeElement: Element | null = null;
-  visibilityState = "visible";
-  defaultView = new EventTarget();
-
-  override createElement(tag: string) {
-    const el = new Element(tag);
-    el.ownerDocument = this;
-    return el;
-  }
-  override createElementNS(_namespace: string, tag: string) { return this.createElement(tag); }
-}
-
-function event(type: string, more = {}): FakeEvent {
-  return { type, preventDefault() {}, stopPropagation() {}, ...more };
-}
-
-function text(node: FakeElement | null): string {
-  return node ? [node.textContent, ...node.children.map(text)].filter(Boolean).join(" ") : "";
-}
-
-function one(root: FakeElement, selector: string) {
-  const found = root.querySelector(selector) as Element | null;
-  assert.ok(found, `missing ${selector}`);
-  return found;
-}
-
-function button(root: FakeElement, label: string) {
-  const found = root.querySelectorAll("button").find(node => text(node).trim() === label || node.getAttribute("aria-label") === label) as Element | undefined;
-  assert.ok(found, `missing button ${label}`);
-  return found;
-}
-
-async function until(ready: () => unknown, description = "expected state", ms = 2400) {
-  const finish = Date.now() + ms;
-  while (Date.now() < finish) {
-    if (ready()) return;
-    await sleep(10);
-  }
-  assert.fail(`Timed out waiting for ${description}`);
 }
 
 const basePolicy = {
@@ -147,6 +70,7 @@ interface HarnessOptions {
   handle?: RequestHandler;
   register?: Promise<unknown>;
   hidden?: boolean;
+  onInvoke?: (name: string) => unknown;
 }
 
 function harness(t: TestContext, options: HarnessOptions = {}) {
@@ -274,9 +198,12 @@ function harness(t: TestContext, options: HarnessOptions = {}) {
         counts.unregistered += 1;
         commands.delete(name);
       },
-      async execute(name: string) {
+      async list() {
+        return [...commands.keys()].map(name => ({ name, title: name }));
+      },
+      async invoke(name: string) {
         executedCommands.push(name);
-        return { ok: true };
+        return await options.onInvoke?.(name);
       },
     },
     onDispose(cleanup: Dispose) { disposal.add(cleanup); },
@@ -311,9 +238,9 @@ async function openA(h: ReturnType<typeof harness>) {
   return panel(h.doc);
 }
 
-test("release uses a self-contained entry and keeps the 1.0.6 right-panel manifest contract for core 0.2.27", () => {
+test("release uses a self-contained entry and keeps the 1.0.8 right-panel manifest contract for core 0.2.27", () => {
   const manifest = JSON.parse(readFileSync(new URL("plugin.json", release), "utf8"));
-  assert.equal(manifest.version, "1.0.6");
+  assert.equal(manifest.version, "1.0.8");
   assert.equal(manifest.minCoreVersion, "0.2.27");
   assert.deepEqual(manifest.entry, { renderer: "renderer.js", settings: "renderer.js" });
   assert.deepEqual(manifest.capabilities, ["ui:entry", "ui:right-panel", "ui:settings", "metrics:read", "automation:manage", "recovery:manage", "commands"]);
@@ -425,6 +352,36 @@ test("right-panel exposes 2 clean tabs, single-column 1-8h wheel, recovery-first
   assert.equal(h.counts.panelDisposed, 1);
   assert.equal(h.doc.listenerCount("visibilitychange"), 0);
   assert.equal(h.listeners.get("ekd:active-session")?.size, 0);
+});
+
+test("account switch invokes the real commands API and explains a missing Accounts plugin", async t => {
+  const h = harness(t, {
+    handle(action, params) {
+      if (action === "recovery.get") {
+        return {
+          enabled: true,
+          intervalSeconds: 60,
+          entries: [{ id: "session:S-429", kind: "session", title: "核心重构任务", status: "WAITING", note: "等待 5 小时额度刷新" }],
+          rateLimitedSessions: [],
+        };
+      }
+      return defaultValue(action, params);
+    },
+    onInvoke(name) {
+      assert.equal(name, "kimicode-plus.accounts.openSwitch");
+      throw Object.assign(new Error("目标命令不可用"), { code: "PLUGIN_COMMAND_UNKNOWN" });
+    },
+  });
+  await plugin.activate(h.context);
+  h.entries[0]!.open?.();
+  await until(() => h.doc.querySelector(".ekdp-cg-root--panel") !== null);
+  const view = panel(h.doc);
+  await until(() => text(view).includes("核心重构任务"));
+
+  button(view, "切备用号直接续跑").click();
+  await until(() => text(view).includes("请先安装并启用「多账号切换」插件。"));
+  assert.deepEqual(h.executedCommands, ["kimicode-plus.accounts.openSwitch"]);
+  h.dispose();
 });
 
 test("single-column hour wheel presets, start/extend/stop, pin/unpin, and pinned list work end-to-end", async t => {

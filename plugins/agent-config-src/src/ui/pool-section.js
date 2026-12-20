@@ -10,6 +10,23 @@ import { notifyChange, subscribeToChanges, createRefresh, conflictBanner } from 
 
 const draftKeys = ["pool", "timeout", "steps"];
 
+function backupFileName(value) {
+  return typeof value === "string" && value.length <= 255 && value.endsWith(".bak") && !/[^a-z0-9_.-]/i.test(value) ? value : "";
+}
+
+function saveNotice(successText, response) {
+  const migrationBackup = backupFileName(response?.migrationBackup);
+  const migration = response?.migrationBackup
+    ? ` 已备份${migrationBackup ? `至 ${migrationBackup}` : ""}，保留 ${response.legacyRetained ?? 0} 个旧副本。`
+    : "";
+  const warning = response?.configWriteWarning;
+  const issue = warning === "backup-unverified" ? "原文件备份未能核对"
+    : warning === "backup-cleanup" ? "原文件备份清理失败" : "";
+  const backup = backupFileName(response?.configWriteBackup);
+  const details = issue ? ` 配置已生效，${issue}。${backup ? ` 已保留备份：${backup}。` : ""}` : "";
+  return { tone: issue ? "warning" : "success", text: successText + migration + details };
+}
+
 function comparisonValue(source, key) {
   if (key !== "pool") return source[`${key}Text`];
   return {
@@ -325,8 +342,7 @@ export function mountSubagentSection(ctx, hostEl, options = {}) {
           onAction: () => void refreshAll(),
         };
       } else {
-        const migration = response?.migrationBackup ? ` 已备份至 ${response.migrationBackup}，保留 ${response.legacyRetained ?? 0} 个旧副本。` : "";
-        state[`${key}Notice`] = { tone: "success", text: successText + migration };
+        state[`${key}Notice`] = saveNotice(successText, response);
       }
     } catch (err) {
       if (!disposed) handleSaveError(key, err, retry);

@@ -153,6 +153,10 @@ func TestStage3AuthorizedActionsReachCore(t *testing.T) {
 		{"keepalive.session.set", `{"id":"s1","mode":"count","targetCount":2}`},
 		{"sessions.compact", `{"id":"s1"}`},
 		{"providers.modelSuggestion", `{"providerId":"p","model":"p/m"}`},
+		{"providers.catalogStatus", `{}`},
+		{"providers.catalogRefresh", `{}`},
+		{"providers.resolveModelPreview", `{"modelId":"p/m"}`},
+		{"providers.discoverModels", `{"providerId":"p"}`},
 		{"providers.updateModel", `{"providerId":"p"}`},
 		{"providers.updateModels", `{"providerId":"p","models":[{"model":"p/m"}]}`},
 	}
@@ -185,6 +189,7 @@ func TestStage3UnauthorizedActionsDenied(t *testing.T) {
 		{"sessions.compact", `{"id":"s1"}`},
 		{"providers.updateModel", `{"providerId":"p"}`},
 		{"providers.updateModels", `{"providerId":"p","models":[{"model":"p/m"}]}`},
+		{"providers.discoverModels", `{"providerId":"p"}`},
 		{"accounts.resetVault", `{}`},
 	}
 	for _, item := range denied {

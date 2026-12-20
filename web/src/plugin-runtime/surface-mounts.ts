@@ -100,15 +100,24 @@ export function createSurfaceMounts(
     label: "main-area" | "right-panel",
     definition: D,
     register: (wrapped: D) => H,
-  ): H {
+  ) {
     const panel = hostedRender(label, () => definition.render);
-    const handle = register({ ...definition, render: panel.render });
-    panel.attach(handle);
-    scope.add(() => {
+    let handle: H | undefined;
+    let released = false;
+    const dispose = scope.once(() => {
+      released = true;
+      const current = handle;
+      handle = undefined;
       panel.releaseCurrent();
-      handle.dispose();
+      current?.dispose();
     });
-    return handle;
+    panel.attach({ dispose });
+    const mounted = register({ ...definition, render: (el: HTMLElement) => {
+      if (!released) return panel.render(el);
+    } });
+    if (released) mounted.dispose();
+    else handle = mounted;
+    return { current: () => handle, dispose };
   }
 
   const mountSettingsSlot = (section: SettingsSlotSection, render: Render): Disposable => {
@@ -124,16 +133,15 @@ export function createSurfaceMounts(
       const initial = trackInitialMount(label);
       const panel = hostedRender(label, () => render, initial);
       const handle = options.settingsSlotHost.mount(id, section, panel.render);
-      const wrappedHandle: Disposable = {
-        dispose() {
+      const wrappedHandle = {
+        dispose: scope.once(() => {
           initial.stop();
           panel.releaseCurrent();
           handle.dispose();
           initial.settle();
-        },
+        }),
       };
       panel.attach(wrappedHandle);
-      scope.add(wrappedHandle);
       return wrappedHandle;
     }
 
@@ -319,7 +327,8 @@ export function createSurfaceMounts(
         ? {
           mount(definition) {
             if (!isLive()) return { dispose() {}, setWidth() {}, width: () => 0 };
-            return mountPanel("main-area", definition, wrapped => options.mainAreaHost!.mount(id, wrapped));
+            const { current, dispose } = mountPanel("main-area", definition, wrapped => options.mainAreaHost!.mount(id, wrapped));
+            return { dispose, setWidth: px => current()?.setWidth(px), width: () => current()?.width() ?? 0 };
           },
         }
         : undefined,
@@ -327,7 +336,13 @@ export function createSurfaceMounts(
         ? {
           mount(definition) {
             if (!isLive()) return { dispose() {}, open() {}, close() {}, open_: false };
-            return mountPanel("right-panel", definition, wrapped => options.rightPanelHost!.mount(id, wrapped));
+            const { current, dispose } = mountPanel("right-panel", definition, wrapped => options.rightPanelHost!.mount(id, wrapped));
+            return {
+              dispose,
+              open: () => current()?.open(),
+              close: () => current()?.close(),
+              get open_() { return current()?.open_ ?? false; },
+            };
           },
         }
         : undefined,

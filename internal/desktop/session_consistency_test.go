@@ -610,6 +610,9 @@ func TestCompactionTerminalEventCanPrecedeHTTPAck(t *testing.T) {
 				}
 				writeNativeTestEnvelope(w, nil)
 			}))
+			// The wall-clock scheduler would expire the fixed-time intent before its terminal event.
+			service.cancel()
+			service.wg.Wait()
 			ctx := context.Background()
 			if _, err := service.sessionView(ctx, "s1"); err != nil {
 				t.Fatal(err)
@@ -626,9 +629,6 @@ func TestCompactionTerminalEventCanPrecedeHTTPAck(t *testing.T) {
 				t.Fatalf("compaction = %q, HTTP requests = %d, err = %v", state, len(posts), err)
 			}
 			for _, event := range service.bus.Poll(ctx, 0, []string{"automation"}, 0).Events {
-				if event.Value == nil {
-					continue
-				}
 				if data, ok := event.Value.(map[string]any); ok && (data["state"] == "acknowledged" || data["state"] == "failed") {
 					t.Fatalf("terminal result was followed by a misleading receipt: %+v", data)
 				}

@@ -81,7 +81,7 @@ func TestNativeActionPermissionsFollowIntent(t *testing.T) {
 		"automation.get": "core:read", "automation.set": "settings:write",
 		"recovery.get": "core:read", "recovery.set": "settings:write", "recovery.watch": "tasks:write",
 		"recovery.check": "tasks:write", "planner.get": "chat:read", "planner.send": "chat:write",
-		"update.status": "update:read", "update.check": "update:write", "update.apply": "update:write", "update.autoCheck": "update:write",
+		"update.status": "update:read", "update.check": "update:write", "update.apply": "update:write",
 		"accounts.list": "credentials:read", "accounts.switchPreflight": "credentials:read",
 		"accounts.saveCurrent": "credentials:write", "accounts.beginAdd": "credentials:write",
 		"accounts.completeAdd": "credentials:write", "accounts.rename": "credentials:write",
@@ -193,7 +193,6 @@ func TestPluginRuntimeRoutesCountAsPluginTraffic(t *testing.T) {
 		"/enhance/v1/plugins/monitor/migration":         "plugins:read",
 		"/enhance/v1/plugins/monitor/migration/confirm": "plugins:write",
 		"/enhance/v1/credentials/reset":                 "credentials:write",
-		"/enhance/v1/update/auto-check":                 "update:write",
 	}
 	for path, expected := range cases {
 		method := http.MethodGet
@@ -214,10 +213,14 @@ func TestNativeActionPermissions(t *testing.T) {
 		{"keepalive.session.get", "tasks:read"}, {"keepalive.session.set", "tasks:write"}, {"keepalive.list", "tasks:read"},
 		{"sessions.history", "tasks:read"}, {"sessions.send", "tasks:write"},
 		{"models.list", "models:read"}, {"providers.modelSuggestion", "models:read"},
+		{"providers.catalogStatus", "models:read"}, {"providers.catalogRefresh", "models:read"},
+		{"providers.resolveModelPreview", "models:read"}, {"providers.discoverModels", "models:read"},
 		{"providers.updateModel", "models:write"}, {"providers.updateModels", "models:write"}, {"providers.saveOfficialForm", "models:write"},
 		{"planner.threads", "chat:read"}, {"planner.send", "chat:write"},
 		{"update.status", "update:read"}, {"update.apply", "update:write"},
 		{"accounts.list", "credentials:read"}, {"accounts.rename", "credentials:write"},
+		{"extbridge.status", "core:read"}, {"extbridge.test", "core:read"},
+		{"extbridge.save", "settings:write"}, {"extbridge.takeover", "settings:write"},
 		{"cache.receipts", "usage:read"}, {"contracts.report", "adapter:write"},
 	} {
 		if actual := nativeActionPermission(tc.action); actual != tc.permission {

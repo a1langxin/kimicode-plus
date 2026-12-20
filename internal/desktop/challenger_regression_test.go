@@ -68,6 +68,7 @@ func TestSwitchRollbackPreservesRefreshedTokenWhenSkipInitialTargetWrite(t *test
 	ctx := context.Background()
 	service, fake, vault := newAccountTestService(t)
 	_, accB := saveTwoTestAccounts(t, service, fake)
+	setTestAccountOAuthKey(t, service, vault, accB, "account-b")
 	rowB := accountRowForTest(t, ctx, service, accB.UserID)
 
 	fake.mu.Lock()

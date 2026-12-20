@@ -3,48 +3,7 @@ import { setImmediate } from "node:timers/promises";
 import { test } from "node:test";
 import { FakeDocument, FakeElement } from "./helpers/fake-dom.js";
 
-type Receipt = { id: string; role: string; text?: string; toolCalls?: Array<Record<string, unknown>>; turnId?: string };
-type View = { session: { id: string; cwd: string; title: string }; messages: Receipt[] };
-type Claim = { id: string; status: string; reason: string; evidenceCommandIds: string[] };
-type Command = { id: string; command: string; verdict: string; exitCode: number | null; outputWarning?: boolean; exitAttribution: string };
-type Counts = { commands: number; claims: number };
-type Snapshot = {
-  id: string; commands: Command[]; claims: Claim[]; markdown: string; selectedCount: number;
-  stats: Record<string, number>; mode: string; truncated: boolean; markdownTruncated: boolean;
-  originalCount: Counts; retainedCount: Counts;
-};
-type Ledger = { session: View["session"]; commands: Command[]; claims: Claim[]; stats: Record<string, number>; work: { parsedCommands: number; recomputedClaims: number } };
-type LedgerInput = { view: View; historyPages?: Array<{ messages: Receipt[]; hasMore?: boolean }> };
-type Storage = { get(key: string): Promise<unknown>; set(key: string, data: unknown): Promise<void>; delete(key: string): Promise<void>; compareAndSet?: (key: string, expected: unknown, value: unknown) => Promise<{ swapped: boolean }> };
-
-const ledgerUrl = new URL("../../../../plugins/ledger/frame.js", import.meta.url).href;
-const ledger = await import(ledgerUrl) as {
-  analyzeShellExitAttribution(command: string): { exitAttribution: string; reason: string };
-  classifyCommand(command: string): { primary: string; categories: string[]; scope: string; scopeTargets: string[]; targets: string[]; exitAttribution: string; exitReason: string };
-  extractLedgerData(input: LedgerInput): Ledger;
-  mergeLedger(input: LedgerInput, prev?: Ledger): Ledger;
-  buildExportReport(input: { ledger: Ledger; selectedCommandIds?: Set<string>; selectedClaimIds?: Set<string>; includeClaimAudit?: boolean }): { markdown: string; commands: Command[]; claims: Claim[]; stats: Record<string, number> };
-  buildSelectedCommandsScript(commands: Command[], selected: Set<string>): string;
-  fitSnapshotToBudget(snapshot: Record<string, unknown>): Snapshot;
-  snapshotCountLabel(snapshot: Snapshot): string;
-  createSnapshotService(storage: Storage): { save(snapshot: Record<string, unknown>): Promise<{ index: Snapshot[]; payload: Snapshot }>; load(): Promise<Snapshot[]>; read(id: string): Promise<Snapshot | undefined>; remove(id: string): Promise<Snapshot[]> };
-  mount(ctx: unknown, root: FakeElement): () => void;
-};
-
-function bash(id: string, command: string, exitCode: number | null = 0, output: unknown = "ok", cwd = "/repo"): Receipt {
-  return { id: `msg-${id}`, role: "assistant", toolCalls: [{ id, name: "Bash", input: { command, cwd }, status: "completed", exitCode, output }] };
-}
-function claim(id: string, text: string): Receipt {
-  return { id, role: "assistant", text };
-}
-function view(messages: Receipt[], cwd = "/repo", id = "session"): View {
-  return { session: { id, cwd, title: "Ledger sandbox" }, messages };
-}
-function check(command: string, text = "全部测试已通过。", exitCode: number | null = 0, output: unknown = "ok") {
-  const result = ledger.extractLedgerData({ view: view([bash("command", command, exitCode, output), claim("claim", text)]) });
-  assert.equal(result.claims.length, 1, text);
-  return { claim: result.claims[0]!, command: result.commands[0]! };
-}
+import { bash, claim, check, ledger, view, type Storage } from "./plugin-ledger-fixture.js";
 
 test("ledger never uses masked shell exit codes as test evidence", () => {
   for (const command of [
@@ -378,6 +337,56 @@ test("ledger sandbox keeps list nodes, checkbox focus and draft controls through
   assert.match(text(form), /已选 2 \/ 共 3/);
   assert.match(text(form), /编辑内容仍在/);
   assert.equal(node(form, ".ekl-export-actions button").disabled, true);
+});
+
+test("ledger sandbox offers text review instead of executable shell export for Windows commands", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const doc = new SandboxDocument();
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: doc });
+  t.after(() => previousDocument ? Object.defineProperty(globalThis, "document", previousDocument) : Reflect.deleteProperty(globalThis, "document"));
+  const root = doc.createElement("div");
+  doc.body.append(root);
+  const current = view([bash("win", "npm.cmd test", 0, "ok", "C:\\repo")], "C:\\repo", "win");
+  const copies: string[] = [];
+  const exports: Array<{ filename: string; content: string; mimeType: string }> = [];
+  const dispose = ledger.mount({
+    ui: {
+      theme: () => ({ scheme: "light" }),
+      onThemeChange: () => ({ dispose() {} }),
+      async copyText(body: string) { copies.push(body); return { copied: true }; },
+      async exportTextFile(request: { filename: string; content: string; mimeType: string }) { exports.push(request); return { exported: true }; },
+    },
+    core: { async request(method: string) {
+      if (method === "sessions.list") return { items: [current.session] };
+      if (method === "sessions.view") return current;
+      if (method === "sessions.history") return { messages: [], hasMore: false };
+      throw new Error(method);
+    } },
+    getActiveSessionId: async () => "win",
+    storage: { async get() { return undefined; } },
+    events: { on() { return { dispose() {} }; } },
+    onDispose() {},
+  }, root);
+  t.after(dispose);
+  for (let i = 0; i < 8 && !root.querySelector(".ekl-batch-actions"); i += 1) await setImmediate();
+  const batch = node(root, ".ekl-batch-actions");
+  assert.match(text(batch), /下载命令文本复核 \(\.txt\)/);
+  assert.match(text(batch), /仅纯文本复核/);
+  const buttons = batch.querySelectorAll("button");
+  assert.ok(buttons.length >= 2);
+  buttons[0]!.click();
+  await setImmediate();
+  assert.match(copies[0]!, /纯文本复核/);
+  assert.match(copies[0]!, /npm\.cmd test/);
+  assert.doesNotMatch(copies[0]!, /^#!/m);
+  buttons[1]!.click();
+  await setImmediate();
+  assert.equal(exports.length, 1);
+  assert.match(exports[0]!.filename, /^selected-commands-.*\.txt$/);
+  assert.equal(exports[0]!.filename.endsWith(".sh"), false);
+  assert.match(exports[0]!.content, /不会生成可执行 \.sh 脚本/);
+  assert.match(exports[0]!.content, /npm\.cmd test/);
 });
 
 test("4N review regressions: set -o errexit +o pipefail, pytest -m/--ignore, go test -count 1/vitest --run/cargo --workspace, external script reason, and make test-unit", () => {

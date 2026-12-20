@@ -64,9 +64,23 @@ var SECTION_NAMES = {
   verification: /验证|测试|检查|验收|verification|tests?|checks?|validation/i,
   risks: /风险|待办|未决|遗留|限制|risks?|open issues?|limitations?|follow.up/i
 };
-var FILE_PATH = /(?:^|[\s`[(（])(?:[\w.@+-]+[\\/])+[\w.@+\-]+(?:[:#]\w+)?|`[^`\n]+\.[a-z0-9]{1,12}(?::\d+)?`/i;
+var PATH_CHAR = String.raw`[\p{L}\p{N}_.@+\-]`;
+var EXPLICIT_PATH = new RegExp(String.raw`(?:^|[\s\x60[(（])(?:(?:[a-z]:|\.{1,2})[\\/]${PATH_CHAR}|\\\\[^\\/\s]+[\\/][^\\/\s])`, "iu");
+var RELATIVE_PATH = /(?:^|[\s\x60[(（])(?:[\w.@+-]+[\\/])+[\w.@+-]/i;
+var PATH_SEPARATOR = new RegExp(String.raw`(?<=${PATH_CHAR})[\\/](?=${PATH_CHAR})`, "gu");
+var FILE_AFTER_SLASH = new RegExp(String.raw`(?:${PATH_CHAR}+[ \t]+)*${PATH_CHAR}*\.[a-z0-9]{1,12}`, "iuy");
+var BACKTICK_PATH = /`[^`\n]+\.[a-z0-9]{1,12}(?::\d+)?`/i;
 var CHECK_COMMAND = /\b(?:go\s+(?:test|vet|build)|(?:npm|pnpm|yarn)\s+(?:test|run|build)|(?:node\s+--test)|pytest|cargo\s+test|make\s+(?:test|check)|tsc\b)|\b(?:passed|failed|passing|failures?)\b|测试通过|检查通过|全部通过|用例失败/i;
 var RISK = /(?:风险|仍需|待核对|未解决|未验证|未运行|遗留|阻塞|仍待|待处理|尚未|needs review|not tested|remaining risk)/i;
+function hasFilePath(text) {
+  if (EXPLICIT_PATH.test(text) || RELATIVE_PATH.test(text) || BACKTICK_PATH.test(text)) return true;
+  for (const { 0: separator, index } of text.matchAll(PATH_SEPARATOR)) {
+    if (separator === "\\") return true;
+    FILE_AFTER_SLASH.lastIndex = index + 1;
+    if (FILE_AFTER_SLASH.test(text)) return true;
+  }
+  return false;
+}
 function buildHandoffPackage({ goal = "", outputText = "", sessionId = "", turnId = "", attribution = "", truncated = false, tools = [] } = {}) {
   const evidence = { conclusions: [], files: [], verification: [], risks: [] };
   let section = "";
@@ -91,13 +105,14 @@ function buildHandoffPackage({ goal = "", outputText = "", sessionId = "", turnI
       }
       if (code && section !== "verification") continue;
       if (section) evidence[section].push(text);
-      if (FILE_PATH.test(text) && section !== "files") evidence.files.push(text);
+      const hasPath = hasFilePath(text);
+      if (hasPath && section !== "files") evidence.files.push(text);
       if (CHECK_COMMAND.test(text)) {
         declaredVerified ||= /通过|失败|未运行|未执行|成功|\b(?:passed|failed|success|ok)\b/i.test(text);
         if (section !== "verification") evidence.verification.push(text);
       }
       if (RISK.test(text) && section !== "risks") evidence.risks.push(text);
-      if (!section && !code && !FILE_PATH.test(text) && !CHECK_COMMAND.test(text) && !RISK.test(text) && evidence.conclusions.length < 2) evidence.conclusions.push(text);
+      if (!section && !code && !hasPath && !CHECK_COMMAND.test(text) && !RISK.test(text) && evidence.conclusions.length < 2) evidence.conclusions.push(text);
     }
   }
   const seenCommands = /* @__PURE__ */ new Set();
@@ -2858,6 +2873,19 @@ function createRunEngine({ state, notify, createRunController, persistRun, dispa
   return { startNewRelay, resumeInterruptedRun, stopActiveRun: () => state.activeController?.abort("stop") };
 }
 
+// plugins/build/shared/dom.js
+function surfaceClasses(mapping, value) {
+  const classes = String(value);
+  const names = classes.split(/\s+/);
+  const shared = names.map((name) => Object.hasOwn(mapping, name) ? mapping[name] : "").filter(Boolean);
+  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
+    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
+    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
+    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
+  }
+  return shared.length ? classes + " " + shared.join(" ") : classes;
+}
+
 // plugins/relay-src/src/ui/dom.js
 var PLUGIN_ID = "kimicode-plus.relay";
 var RELAY_ICON = "M6 3.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5ZM6 15.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5ZM18 4.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5ZM6 8.5v7M18 9.5c0 4.5-12 2.5-12 6";
@@ -2882,17 +2910,7 @@ var SHARED_CLASSES = {
   "rl-textarea": "ekdp-p-textarea",
   "rl-empty": "ekdp-p-empty"
 };
-function surfaceClasses(value) {
-  const classes = String(value);
-  const names = classes.split(/\s+/);
-  const shared = names.map((name) => Object.hasOwn(SHARED_CLASSES, name) ? SHARED_CLASSES[name] : "").filter(Boolean);
-  if (shared.some((name) => name.startsWith("ekdp-p-btn "))) {
-    if (names.some((name) => /(?:^|--|is-)primary$/.test(name))) shared.push("ekdp-p-btn-primary");
-    else if (names.some((name) => /(?:^|--|is-)danger$/.test(name))) shared.push("ekdp-p-btn-danger");
-    else if (names.some((name) => /(?:^|--|is-)(?:ghost|quiet)$/.test(name))) shared.push("ekdp-p-btn-ghost");
-  }
-  return shared.length ? classes + " " + shared.join(" ") : classes;
-}
+var surfaceClasses2 = (value) => surfaceClasses(SHARED_CLASSES, value);
 function el(doc, tag, attrs, children) {
   const node = doc.createElement(tag);
   let deferredSelectValue;
@@ -2902,7 +2920,7 @@ function el(doc, tag, attrs, children) {
       if (key === "text") {
         node.textContent = String(value);
       } else if (key === "class") {
-        node.className = surfaceClasses(value);
+        node.className = surfaceClasses2(value);
       } else if (key === "style" && typeof value === "string") {
         node.style.cssText = value;
       } else if (key === "disabled") {

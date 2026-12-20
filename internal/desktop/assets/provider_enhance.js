@@ -1,203 +1,185 @@
-function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOfficialConfig, retryDelayMs } = {}) {
-  const HTTP_STATUS_TEXT = {
-    200: 'OK',
-    400: 'Bad Request',
-    401: 'Unauthorized',
-    403: 'Forbidden',
-    404: 'Not Found',
-    409: 'Conflict',
-    422: 'Unprocessable Entity',
-    500: 'Internal Server Error',
-    502: 'Bad Gateway',
-    503: 'Service Unavailable',
-    504: 'Gateway Timeout',
+// Generated from web/src/host/ via `npm run build:renderer`. Do not edit directly.
+function cleanStringList(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(value => typeof value === 'string').map(value => value.trim()).filter(Boolean);
+}
+
+function ownField(obj, primary, fallback) {
+  if (Object.hasOwn(obj, primary)) return obj[primary];
+  return fallback && Object.hasOwn(obj, fallback) ? obj[fallback] : undefined;
+}
+
+function wireCapabilitySnapshot(model = {}, recordMissingLimits = false) {
+  const limit = (snake, camel) => {
+    const raw = ownField(model, snake, camel);
+    if (Number.isSafeInteger(raw)) return raw;
+    return raw === null || (raw === undefined && recordMissingLimits) ? null : undefined;
   };
-  const CATALOG_IMPORT_TTL_MS = 60000;
-  const FORM_SELECTOR = '.settings-dialog, .ui-dialog, [role="dialog"], .pf, .pmt';
-  const DIALOG_SELECTOR = '.settings-dialog, .ui-dialog, [role="dialog"]';
-  const openingModels = new Map();
-  const recentCatalogImports = new Map();
-  let enabled = false;
-  let installed = false;
-  let removed = false;
-  let observer = null;
-  let timer;
-  let pendingFormOpen = null;
-  let originalFetch = null;
-  let wrappedFetch = null;
-  let listenersAttached = false;
-  let selfDispatching = false;
-  let installExcludeOrigins = null;
-  let installReadOfficialConfig = null;
-  void retryDelayMs;
+  const rawAdaptive = ownField(model, 'adaptive_thinking', 'adaptiveThinking');
+  const rawDefault = ownField(model, 'default_effort', 'defaultEffort');
+  const rawOff = ownField(model, 'off_effort', 'offEffort');
+  return {
+    capabilities: cleanStringList(ownField(model, 'capabilities')),
+    support_efforts: cleanStringList(ownField(model, 'support_efforts', 'supportEfforts')),
+    adaptive_thinking: typeof rawAdaptive === 'boolean' ? rawAdaptive : undefined,
+    default_effort: typeof rawDefault === 'string' ? rawDefault.trim() : '',
+    off_effort: typeof rawOff === 'string' ? rawOff.trim() : '',
+    max_context_size: limit('max_context_size', 'maxContextSize'),
+    max_output_size: limit('max_output_size', 'maxOutputSize'),
+  };
+}
 
-  function isHiddenNode(node, stopAt = null) {
-    let current = node;
-    while (current && current !== stopAt) {
-      if (current.hidden) return true;
-      if (typeof current.getAttribute === 'function' && current.getAttribute('hidden') !== null) return true;
-      if (current.style?.display === 'none') return true;
-      const styleAttr = typeof current.getAttribute === 'function' ? current.getAttribute('style') : '';
-      if (styleAttr && /(?:^|;)\s*display\s*:\s*none\b/i.test(styleAttr)) return true;
-      if (typeof globalThis.getComputedStyle === 'function') {
-        try {
-          if (globalThis.getComputedStyle(current)?.display === 'none') return true;
-        } catch {}
-      }
-      current = current.parentElement;
+function isHiddenNode(node, stopAt = null) {
+  let current = node;
+  while (current && current !== stopAt) {
+    if (current.hidden) return true;
+    if (typeof current.getAttribute === 'function' && current.getAttribute('hidden') !== null) return true;
+    if (current.style?.display === 'none') return true;
+    const styleAttr = typeof current.getAttribute === 'function' ? current.getAttribute('style') : '';
+    if (styleAttr && /(?:^|;)\s*display\s*:\s*none\b/i.test(styleAttr)) return true;
+    if (typeof globalThis.getComputedStyle === 'function') {
+      try {
+        if (globalThis.getComputedStyle(current)?.display === 'none') return true;
+      } catch {}
     }
-    return false;
+    current = current.parentElement;
   }
+  return false;
+}
 
-  function isEditForm(form) {
-    if (!form || isHiddenNode(form, document.body)) return false;
-    if (form.closest?.('.ap')) return false;
-    return Boolean(form.querySelector('.pf-back, .pf-nav, .pf-head-sticky'));
+function isEditForm(form) {
+  if (!form || isHiddenNode(form, document.body)) return false;
+  if (form.closest?.('.ap')) return false;
+  return Boolean(form.querySelector('.pf-back, .pf-nav, .pf-head-sticky'));
+}
+
+function findForm() {
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return null;
+  const candidates = [...document.querySelectorAll('.settings-dialog .pf, .ui-dialog .pf, [role="dialog"] .pf')]
+    .filter(form => !isHiddenNode(form, document.body));
+  return candidates.find(isEditForm) || candidates[0] || null;
+}
+
+function resolveModelEntryIdentity(key, item) {
+  if (!item || typeof item !== 'object') return { owner: '', modelId: '' };
+  const explicitProvider = typeof item.provider === 'string' ? item.provider.trim() : '';
+  const explicitModel = typeof item.model === 'string' ? item.model.trim() : '';
+  const slash = key.indexOf('/');
+  const hasSlash = slash > 0 && slash < key.length - 1;
+  const keyOwner = hasSlash ? key.slice(0, slash) : '';
+  const keyModel = hasSlash ? key.slice(slash + 1) : '';
+  if (explicitProvider) {
+    const modelId = keyOwner === explicitProvider && (!explicitModel || explicitModel === key)
+      ? keyModel
+      : explicitModel || key.trim();
+    return { owner: explicitProvider, modelId };
   }
+  if (hasSlash) return { owner: keyOwner, modelId: keyModel };
+  return { owner: '', modelId: explicitModel || key.trim() };
+}
 
-  function findForm() {
-    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return null;
-    const candidates = [...document.querySelectorAll('.settings-dialog .pf, .ui-dialog .pf, [role="dialog"] .pf')]
-      .filter(form => !isHiddenNode(form, document.body));
-    return candidates.find(isEditForm) || candidates[0] || null;
-  }
+function formTextInputs(form) {
+  return [...form.querySelectorAll('.pf-field input.ui-input')]
+    .filter(input => input.type !== 'password' && !input.closest('.pf-key-wrap'));
+}
 
-  function resolveModelEntryIdentity(key, item) {
-    if (!item || typeof item !== 'object') return { owner: '', modelId: '' };
-    const explicitProvider = typeof item.provider === 'string' ? item.provider.trim() : '';
-    const explicitModel = typeof item.model === 'string' ? item.model.trim() : '';
-    const slash = key.indexOf('/');
-    const hasSlash = slash > 0 && slash < key.length - 1;
-    const keyOwner = hasSlash ? key.slice(0, slash) : '';
-    const keyModel = hasSlash ? key.slice(slash + 1) : '';
-    if (explicitProvider) {
-      const modelId = keyOwner === explicitProvider && (!explicitModel || explicitModel === key)
-        ? keyModel
-        : explicitModel || key.trim();
-      return { owner: explicitProvider, modelId };
+function providerModels(config, providerId) {
+  const result = new Map();
+  const models = config?.models || {};
+  const chosenKeys = new Map();
+  for (const [key, item] of Object.entries(models)) {
+    const { owner, modelId } = resolveModelEntryIdentity(key, item);
+    if (owner !== providerId || !modelId) continue;
+    const qualified = `${providerId}/${modelId}`;
+    const prevKey = chosenKeys.get(modelId);
+    if (!prevKey || key === qualified || (prevKey !== qualified && key < prevKey)) {
+      chosenKeys.set(modelId, key);
+      result.set(modelId, item);
     }
-    if (hasSlash) return { owner: keyOwner, modelId: keyModel };
-    return { owner: '', modelId: explicitModel || key.trim() };
   }
+  return result;
+}
 
-  function formTextInputs(form) {
-    return [...form.querySelectorAll('.pf-field input.ui-input')]
-      .filter(input => input.type !== 'password' && !input.closest('.pf-key-wrap'));
+function resolveProvider(form, config) {
+  const providers = config.providers || {};
+  const inputs = formTextInputs(form);
+  const name = inputs[0]?.value.trim();
+  const url = inputs.find(input => /^https?:\/\//i.test(input.value.trim()))?.value.trim();
+  if (name && Object.hasOwn(providers, name)) {
+    const stored = providers[name].base_url ?? providers[name].baseUrl;
+    return !url || url === stored ? name : '';
   }
-
-  function providerModels(config, providerId) {
-    const result = new Map();
-    const models = config?.models || {};
-    const chosenKeys = new Map();
-    for (const [key, item] of Object.entries(models)) {
-      const { owner, modelId } = resolveModelEntryIdentity(key, item);
-      if (owner !== providerId || !modelId) continue;
-      const qualified = `${providerId}/${modelId}`;
-      const prevKey = chosenKeys.get(modelId);
-      if (!prevKey || key === qualified || (prevKey !== qualified && key < prevKey)) {
-        chosenKeys.set(modelId, key);
-        result.set(modelId, item);
-      }
-    }
-    return result;
+  if (url) {
+    const matching = Object.entries(providers).filter(([, provider]) => (provider.base_url ?? provider.baseUrl) === url);
+    return matching.length === 1 ? matching[0][0] : '';
   }
+  const rows = [...form.querySelectorAll('.pmt-grid')];
+  const ids = new Set(rows.map(row => {
+    const input = [...row.children].find(child => child.tagName === 'INPUT') || row.querySelector('input.ui-input');
+    return input?.value.trim();
+  }).filter(Boolean));
+  const matching = Object.keys(providers).filter(providerId => {
+    const owned = providerModels(config, providerId);
+    return [...ids].some(id => owned.has(id));
+  });
+  return matching.length === 1 ? matching[0] : '';
+}
 
-  function resolveProvider(form, config) {
-    const providers = config.providers || {};
-    const inputs = formTextInputs(form);
-    const name = inputs[0]?.value.trim();
-    const url = inputs.find(input => /^https?:\/\//i.test(input.value.trim()))?.value.trim();
-    if (name && Object.hasOwn(providers, name)) {
-      const stored = providers[name].base_url ?? providers[name].baseUrl;
-      return !url || url === stored ? name : '';
+function hasModelsRecord(config) {
+  return Boolean(config && typeof config === 'object' && config.models && typeof config.models === 'object' && !Array.isArray(config.models));
+}
+
+function cloneOpeningConfig(config) {
+  if (!hasModelsRecord(config)) return null;
+  const providers = {};
+  if (config.providers && typeof config.providers === 'object' && !Array.isArray(config.providers)) {
+    for (const [id, provider] of Object.entries(config.providers)) {
+      if (!provider || typeof provider !== 'object') continue;
+      providers[id] = {
+        base_url: provider.base_url ?? provider.baseUrl,
+        baseUrl: provider.baseUrl ?? provider.base_url,
+      };
     }
-    if (url) {
-      const matching = Object.entries(providers).filter(([, provider]) => (provider.base_url ?? provider.baseUrl) === url);
-      return matching.length === 1 ? matching[0][0] : '';
-    }
-    const rows = [...form.querySelectorAll('.pmt-grid')];
-    const ids = new Set(rows.map(row => {
-      const input = [...row.children].find(child => child.tagName === 'INPUT') || row.querySelector('input.ui-input');
-      return input?.value.trim();
-    }).filter(Boolean));
-    const matching = Object.keys(providers).filter(providerId => {
-      const owned = providerModels(config, providerId);
-      return [...ids].some(id => owned.has(id));
+  }
+  const models = {};
+  for (const [key, model] of Object.entries(config.models)) {
+    if (!model || typeof model !== 'object') continue;
+    const copy = { ...model };
+    if (Array.isArray(model.capabilities)) copy.capabilities = [...model.capabilities];
+    if (Array.isArray(model.support_efforts)) copy.support_efforts = [...model.support_efforts];
+    if (Array.isArray(model.supportEfforts)) copy.supportEfforts = [...model.supportEfforts];
+    models[key] = copy;
+  }
+  return { providers, models };
+}
+
+function buildNextOpening(payload, mergedModels) {
+  const nextOpening = new Map();
+  const mergedMap = mergedModels && typeof mergedModels === 'object' && !Array.isArray(mergedModels) ? mergedModels : null;
+  for (const item of payload.models) {
+    if (!item || typeof item !== 'object') continue;
+    const modelId = String(item.model || '').trim();
+    if (!modelId) continue;
+    const mergedEntry = mergedMap && Object.hasOwn(mergedMap, modelId) ? mergedMap[modelId] : null;
+    nextOpening.set(modelId, {
+      raw: wireCapabilitySnapshot(item),
+      merged: mergedEntry && typeof mergedEntry === 'object' ? wireCapabilitySnapshot(mergedEntry) : null,
     });
-    return matching.length === 1 ? matching[0] : '';
   }
+  return nextOpening;
+}
 
-  function hasModelsRecord(config) {
-    return Boolean(config && typeof config === 'object' && config.models && typeof config.models === 'object' && !Array.isArray(config.models));
-  }
+function createOpeningSnapshot(resolveOfficialBase, getConfigReader) {
+  const openingModels = new Map();
+  let pendingFormOpen = null;
 
   function readOfficialConfigSnapshot() {
-    const reader = typeof installReadOfficialConfig === 'function'
-      ? installReadOfficialConfig
-      : typeof readOfficialConfig === 'function'
-        ? readOfficialConfig
-        : null;
-    if (!reader) return null;
     try {
-      const config = reader();
+      const config = getConfigReader()?.();
       return hasModelsRecord(config) ? config : null;
     } catch {
       return null;
     }
-  }
-
-  function cloneOpeningConfig(config) {
-    if (!hasModelsRecord(config)) return null;
-    const providers = {};
-    if (config.providers && typeof config.providers === 'object' && !Array.isArray(config.providers)) {
-      for (const [id, provider] of Object.entries(config.providers)) {
-        if (!provider || typeof provider !== 'object') continue;
-        providers[id] = {
-          base_url: provider.base_url ?? provider.baseUrl,
-          baseUrl: provider.baseUrl ?? provider.base_url,
-        };
-      }
-    }
-    const models = {};
-    for (const [key, model] of Object.entries(config.models)) {
-      if (!model || typeof model !== 'object') continue;
-      const copy = { ...model };
-      if (Array.isArray(model.capabilities)) copy.capabilities = [...model.capabilities];
-      if (Array.isArray(model.support_efforts)) copy.support_efforts = [...model.support_efforts];
-      if (Array.isArray(model.supportEfforts)) copy.supportEfforts = [...model.supportEfforts];
-      models[key] = copy;
-    }
-    return { providers, models };
-  }
-
-  function cleanStringList(raw) {
-    if (!Array.isArray(raw)) return [];
-    return raw.filter(value => typeof value === 'string').map(value => value.trim()).filter(Boolean);
-  }
-
-  function ownField(obj, primary, fallback) {
-    if (Object.hasOwn(obj, primary)) return obj[primary];
-    return fallback && Object.hasOwn(obj, fallback) ? obj[fallback] : undefined;
-  }
-
-  function wireCapabilitySnapshot(model = {}, recordMissingLimits = false) {
-    const limit = (snake, camel) => {
-      const raw = ownField(model, snake, camel);
-      if (Number.isSafeInteger(raw)) return raw;
-      return raw === null || (raw === undefined && recordMissingLimits) ? null : undefined;
-    };
-    const rawAdaptive = ownField(model, 'adaptive_thinking', 'adaptiveThinking');
-    const rawDefault = ownField(model, 'default_effort', 'defaultEffort');
-    const rawOff = ownField(model, 'off_effort', 'offEffort');
-    return {
-      capabilities: cleanStringList(ownField(model, 'capabilities')),
-      support_efforts: cleanStringList(ownField(model, 'support_efforts', 'supportEfforts')),
-      adaptive_thinking: typeof rawAdaptive === 'boolean' ? rawAdaptive : undefined,
-      default_effort: typeof rawDefault === 'string' ? rawDefault.trim() : '',
-      off_effort: typeof rawOff === 'string' ? rawOff.trim() : '',
-      max_context_size: limit('max_context_size', 'maxContextSize'),
-      max_output_size: limit('max_output_size', 'maxOutputSize'),
-    };
   }
 
   function captureModelsFromConfig(config, providerId) {
@@ -266,80 +248,106 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
     return out;
   }
 
-  function buildNextOpening(payload, mergedModels) {
-    const nextOpening = new Map();
-    const mergedMap = mergedModels && typeof mergedModels === 'object' && !Array.isArray(mergedModels) ? mergedModels : null;
-    for (const item of payload.models) {
-      if (!item || typeof item !== 'object') continue;
-      const modelId = String(item.model || '').trim();
-      if (!modelId) continue;
-      const mergedEntry = mergedMap && Object.hasOwn(mergedMap, modelId) ? mergedMap[modelId] : null;
-      nextOpening.set(modelId, {
-        raw: wireCapabilitySnapshot(item),
-        merged: mergedEntry && typeof mergedEntry === 'object' ? wireCapabilitySnapshot(mergedEntry) : null,
-      });
+  function clear() {
+    pendingFormOpen = null;
+    openingModels.clear();
+  }
+
+  function storeAfterSave(providerId, nextProviderId, payload, mergedModels) {
+    if (nextProviderId !== providerId) openingModels.delete(providerId);
+    openingModels.set(nextProviderId, buildNextOpening(payload, mergedModels));
+    if (pendingFormOpen) {
+      pendingFormOpen.openingCaptured.delete(providerId);
+      pendingFormOpen.openingCaptured.add(nextProviderId);
     }
-    return nextOpening;
   }
 
-  function isLoopbackHost(hostname) {
-    const host = String(hostname || '').toLowerCase();
-    return host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1';
-  }
+  return {
+    capture: capturePendingFormOpen,
+    ensure: ensureOpeningCapturedForProvider,
+    serialize: serializeOpeningModels,
+    forget: id => openingModels.delete(id),
+    origin: () => pendingFormOpen?.form?.isConnected ? pendingFormOpen.openingOrigin : '',
+    isDetached: () => Boolean(pendingFormOpen && !pendingFormOpen.form?.isConnected),
+    hasEditForm: () => Boolean(pendingFormOpen?.form?.isConnected && isEditForm(pendingFormOpen.form)),
+    storeAfterSave,
+    clear,
+  };
+}
 
-  function urlText(raw) {
-    if (typeof raw === 'string') return raw.trim();
-    if (typeof URL === 'function' && raw instanceof URL) return raw.href;
+const HTTP_STATUS_TEXT = {
+  200: 'OK',
+  400: 'Bad Request',
+  401: 'Unauthorized',
+  403: 'Forbidden',
+  404: 'Not Found',
+  409: 'Conflict',
+  422: 'Unprocessable Entity',
+  500: 'Internal Server Error',
+  502: 'Bad Gateway',
+  503: 'Service Unavailable',
+  504: 'Gateway Timeout',
+};
+
+function isLoopbackHost(hostname) {
+  const host = String(hostname || '').toLowerCase();
+  return host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1';
+}
+
+function urlText(raw) {
+  if (typeof raw === 'string') return raw.trim();
+  if (typeof URL === 'function' && raw instanceof URL) return raw.href;
+  return '';
+}
+
+function readLocation() {
+  try {
+    return globalThis.location || (typeof window !== 'undefined' ? window.location : null);
+  } catch {
+    return null;
+  }
+}
+
+function readQueryOrigin() {
+  const loc = readLocation();
+  try {
+    let search = typeof loc?.search === 'string' ? loc.search : '';
+    if (!search && typeof loc?.href === 'string') search = new URL(loc.href).search;
+    if (!search) return '';
+    if (typeof URLSearchParams === 'function') return new URLSearchParams(search).get('kimi_origin') || '';
+    const qs = search.startsWith('?') ? search : `?${search}`;
+    return new URL(`http://localhost/${qs}`).searchParams.get('kimi_origin') || '';
+  } catch {
     return '';
   }
+}
 
-  function readLocation() {
-    try {
-      return globalThis.location || (typeof window !== 'undefined' ? window.location : null);
-    } catch {
-      return null;
-    }
+function readSessionStorageOrigin() {
+  try {
+    const storage = globalThis.sessionStorage || (typeof window !== 'undefined' ? window.sessionStorage : null);
+    return storage?.getItem?.('kimi-desktop-server-origin') || '';
+  } catch {
+    return '';
   }
+}
 
-  function readQueryOrigin() {
-    const loc = readLocation();
-    try {
-      let search = typeof loc?.search === 'string' ? loc.search : '';
-      if (!search && typeof loc?.href === 'string') search = new URL(loc.href).search;
-      if (!search) return '';
-      if (typeof URLSearchParams === 'function') return new URLSearchParams(search).get('kimi_origin') || '';
-      const qs = search.startsWith('?') ? search : `?${search}`;
-      return new URL(`http://localhost/${qs}`).searchParams.get('kimi_origin') || '';
-    } catch {
-      return '';
-    }
+function parseOfficialBase(raw, originOnly = false) {
+  const text = urlText(raw);
+  if (!text) return null;
+  let parsed;
+  try {
+    parsed = new URL(text);
+  } catch {
+    return null;
   }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (!isLoopbackHost(parsed.hostname)) return null;
+  if (originOnly) return { origin: parsed.origin, basePath: '' };
+  const basePath = parsed.pathname.replace(/\/v1\/?$/, '').replace(/\/$/, '');
+  return { origin: parsed.origin, basePath };
+}
 
-  function readSessionStorageOrigin() {
-    try {
-      const storage = globalThis.sessionStorage || (typeof window !== 'undefined' ? window.sessionStorage : null);
-      return storage?.getItem?.('kimi-desktop-server-origin') || '';
-    } catch {
-      return '';
-    }
-  }
-
-  function parseOfficialBase(raw, originOnly = false) {
-    const text = urlText(raw);
-    if (!text) return null;
-    let parsed;
-    try {
-      parsed = new URL(text);
-    } catch {
-      return null;
-    }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-    if (!isLoopbackHost(parsed.hostname)) return null;
-    if (originOnly) return { origin: parsed.origin, basePath: '' };
-    const basePath = parsed.pathname.replace(/\/v1\/?$/, '').replace(/\/$/, '');
-    return { origin: parsed.origin, basePath };
-  }
-
+function createOfficialRequest(officialOrigin, excludeOrigins, getInstallExcludeOrigins) {
   function resolveOfficialBase() {
     if (officialOrigin !== undefined && officialOrigin !== null) {
       return parseOfficialBase(typeof officialOrigin === 'function' ? officialOrigin() : officialOrigin);
@@ -354,7 +362,7 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
 
   function resolveExcludedOrigins() {
     const excluded = new Set();
-    for (const source of [excludeOrigins, installExcludeOrigins]) {
+    for (const source of [excludeOrigins, getInstallExcludeOrigins()]) {
       const rawList = typeof source === 'function' ? source() : source;
       if (!rawList) continue;
       for (const item of rawList) {
@@ -393,6 +401,195 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
     return { method, origin: parsed.origin, pathname: parsed.pathname };
   }
 
+  return { resolveOfficialBase, parseOfficialApiRequest };
+}
+
+function abortReason(signal) {
+  if (signal?.reason !== undefined) return signal.reason;
+  if (typeof DOMException === 'function') return new DOMException('The operation was aborted.', 'AbortError');
+  return Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+}
+
+function raceWithSignal(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    Promise.resolve(promise).catch(() => {});
+    return Promise.reject(abortReason(signal));
+  }
+  let onAbort;
+  const abortPromise = new Promise((_, reject) => {
+    onAbort = () => reject(abortReason(signal));
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  const guarded = Promise.resolve(promise);
+  guarded.catch(() => {});
+  return Promise.race([guarded, abortPromise]).finally(() => {
+    signal.removeEventListener('abort', onAbort);
+  });
+}
+
+function createDaemonJsonResponse(status, bodyObj) {
+  const statusText = HTTP_STATUS_TEXT[status] || (status >= 200 && status < 300 ? 'OK' : 'Error');
+  const bodyStr = JSON.stringify(bodyObj);
+  if (typeof Response === 'function') {
+    return new Response(bodyStr, {
+      status,
+      statusText,
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    });
+  }
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText,
+    headers: {
+      get: key => (String(key).toLowerCase() === 'content-type' ? 'application/json; charset=utf-8' : null),
+      [Symbol.iterator]: function* () {
+        yield ['content-type', 'application/json; charset=utf-8'];
+      },
+    },
+    clone() { return this; },
+    text: async () => bodyStr,
+    json: async () => JSON.parse(bodyStr),
+  };
+}
+
+function createSaveErrorResponse(err) {
+  const status = Number.isInteger(err?.status) && err.status >= 400 && err.status < 600 ? err.status : 503;
+  const kapCode = Number.isInteger(err?.kapCode) ? err.kapCode : status === 409 ? 40900 : 50300;
+  const msg = String(err?.message || '无法读取或合并最新增强模型配置，已中止保存，请重试。');
+  return createDaemonJsonResponse(status, { code: kapCode, msg, data: null });
+}
+
+async function readFetchJSON(input, init, signal) {
+  if (signal?.aborted) throw abortReason(signal);
+  try {
+    if (typeof init?.body === 'string') return JSON.parse(init.body);
+    if (init?.body == null && typeof Request === 'function' && input instanceof Request && input.body && !input.bodyUsed) {
+      return await raceWithSignal(input.clone().json(), signal);
+    }
+  } catch (err) {
+    if (signal?.aborted) throw abortReason(signal);
+  }
+  return null;
+}
+
+const PENDING_MODELS_KEY = Symbol.for('ekd.providerPendingModels');
+const NEW_PROVIDER_SCOPE = '__new__';
+const KNOWN_CAP_TOKENS = new Set(['image_in', 'video_in', 'tool_use']);
+const THINKING_CAP_TOKENS = new Set(['thinking', 'always_thinking']);
+
+function isMapLike(value) {
+  return Boolean(value && typeof value.get === 'function' && typeof value.delete === 'function' && typeof value.entries === 'function');
+}
+
+function readPendingStore() {
+  const store = globalThis[PENDING_MODELS_KEY] ?? (typeof window !== 'undefined' ? window[PENDING_MODELS_KEY] : null);
+  return isMapLike(store) ? store : null;
+}
+
+function consumePendingEntries(consumed) {
+  const store = readPendingStore();
+  if (!store) return;
+  for (const { scope, modelId, edit } of consumed) {
+    const bucket = store.get(scope);
+    if (bucket?.get(modelId) !== edit) continue;
+    bucket.delete(modelId);
+    if (!bucket.size) store.delete(scope);
+  }
+}
+
+function applyPendingEditToWireModel(item, pending) {
+  const next = { ...item };
+  const existingCaps = cleanStringList(ownField(item, 'capabilities'));
+  const hasPendingCaps = Array.isArray(pending.capabilities);
+  const hasPendingThinking = typeof pending.thinking === 'string' && (pending.thinking === 'none' || pending.thinking === 'toggle' || pending.thinking === 'always');
+  if (hasPendingCaps || hasPendingThinking) {
+    const customCaps = existingCaps.filter(c => !KNOWN_CAP_TOKENS.has(c) && !THINKING_CAP_TOKENS.has(c));
+    const baseKnown = hasPendingCaps
+      ? cleanStringList(pending.capabilities).filter(c => KNOWN_CAP_TOKENS.has(c))
+      : existingCaps.filter(c => KNOWN_CAP_TOKENS.has(c));
+    const thinkingTokens = hasPendingThinking
+      ? (pending.thinking === 'always' ? ['thinking', 'always_thinking'] : pending.thinking === 'toggle' ? ['thinking'] : [])
+      : existingCaps.filter(c => THINKING_CAP_TOKENS.has(c));
+    const mergedCaps = [...new Set([...baseKnown, ...thinkingTokens, ...customCaps])];
+    if (mergedCaps.length > 0) next.capabilities = mergedCaps;
+    else delete next.capabilities;
+  }
+  if (Array.isArray(pending.support_efforts)) {
+    delete next.supportEfforts;
+    const efforts = cleanStringList(pending.support_efforts);
+    if (efforts.length > 0) next.support_efforts = efforts;
+    else delete next.support_efforts;
+  }
+  if (typeof pending.adaptive_thinking === 'boolean') {
+    delete next.adaptiveThinking;
+    next.adaptive_thinking = pending.adaptive_thinking;
+  }
+  if (typeof pending.default_effort === 'string') {
+    delete next.defaultEffort;
+    const trimmed = pending.default_effort.trim();
+    if (trimmed) next.default_effort = trimmed;
+    else delete next.default_effort;
+  }
+  if (typeof pending.off_effort === 'string') {
+    delete next.offEffort;
+    const trimmed = pending.off_effort.trim();
+    if (trimmed) next.off_effort = trimmed;
+    else delete next.off_effort;
+  }
+  if (Number.isSafeInteger(pending.max_context_size) && pending.max_context_size > 0) {
+    const curCtx = ownField(next, 'max_context_size', 'maxContextSize');
+    if (!Number.isSafeInteger(curCtx) || curCtx <= 0) {
+      delete next.maxContextSize;
+      next.max_context_size = pending.max_context_size;
+    }
+  }
+  if (Object.hasOwn(pending, 'max_output_size')) {
+    delete next.maxOutputSize;
+    if (Number.isSafeInteger(pending.max_output_size) && pending.max_output_size > 0) {
+      next.max_output_size = pending.max_output_size;
+    } else if (pending.max_output_size === null) {
+      delete next.max_output_size;
+    }
+  }
+  return next;
+}
+
+function mergePendingIntoModels(models, providerId) {
+  const scope = providerId || NEW_PROVIDER_SCOPE;
+  const bucket = readPendingStore()?.get(scope);
+  const consumed = new Map();
+  if (!isMapLike(bucket) || !bucket.size) return { models, consumed };
+  const nextModels = models.map(item => {
+    const modelId = typeof item?.model === 'string' ? item.model.trim() : '';
+    const edit = modelId && bucket.get(modelId);
+    if (!edit || typeof edit !== 'object') return item;
+    consumed.set(modelId, { scope, modelId, edit });
+    return applyPendingEditToWireModel(item, edit);
+  });
+  return { models: consumed.size ? nextModels : models, consumed };
+}
+
+function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOfficialConfig, retryDelayMs } = {}) {
+  const CATALOG_IMPORT_TTL_MS = 60000;
+  const FORM_SELECTOR = '.settings-dialog, .ui-dialog, [role="dialog"], .pf, .pmt';
+  const DIALOG_SELECTOR = '.settings-dialog, .ui-dialog, [role="dialog"]';
+  const recentCatalogImports = new Map();
+  let enabled = false;
+  let installed = false;
+  let removed = false;
+  let observer = null;
+  let timer;
+  let originalFetch = null;
+  let wrappedFetch = null;
+  let listenersAttached = false;
+  let selfDispatching = false;
+  let installExcludeOrigins = null;
+  let installReadOfficialConfig = null;
+  const { resolveOfficialBase, parseOfficialApiRequest } = createOfficialRequest(officialOrigin, excludeOrigins, () => installExcludeOrigins);
+  const opening = createOpeningSnapshot(resolveOfficialBase, () => installReadOfficialConfig ?? readOfficialConfig);
+
   function matchCatalogImportPost(input, init) {
     const parsed = parseOfficialApiRequest(input, init);
     if (!parsed || parsed.method !== 'POST' || parsed.pathname !== '/api/v1/providers:import_catalog') return null;
@@ -415,8 +612,14 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
     return true;
   }
 
+  function matchProviderPost(input, init) {
+    const parsed = parseOfficialApiRequest(input, init);
+    if (!parsed || parsed.method !== 'POST' || parsed.pathname !== '/api/v1/providers') return null;
+    return { origin: parsed.origin };
+  }
+
   function matchProviderPut(input, init) {
-    const openingOrigin = pendingFormOpen?.form?.isConnected ? pendingFormOpen.openingOrigin : '';
+    const openingOrigin = opening.origin();
     const parsed = parseOfficialApiRequest(input, init, openingOrigin);
     if (!parsed || parsed.method !== 'PUT') return null;
     const match = /^\/api\/v1\/providers\/([^/?#]+)$/.exec(parsed.pathname);
@@ -429,63 +632,6 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
     }
     if (!providerId || providerId.startsWith('managed:')) return null;
     return { providerId, origin: parsed.origin };
-  }
-
-  function abortReason(signal) {
-    if (signal?.reason !== undefined) return signal.reason;
-    if (typeof DOMException === 'function') return new DOMException('The operation was aborted.', 'AbortError');
-    return Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
-  }
-
-  function raceWithSignal(promise, signal) {
-    if (!signal) return promise;
-    if (signal.aborted) {
-      Promise.resolve(promise).catch(() => {});
-      return Promise.reject(abortReason(signal));
-    }
-    let onAbort;
-    const abortPromise = new Promise((_, reject) => {
-      onAbort = () => reject(abortReason(signal));
-      signal.addEventListener('abort', onAbort, { once: true });
-    });
-    const guarded = Promise.resolve(promise);
-    guarded.catch(() => {});
-    return Promise.race([guarded, abortPromise]).finally(() => {
-      signal.removeEventListener('abort', onAbort);
-    });
-  }
-
-  function createDaemonJsonResponse(status, bodyObj) {
-    const statusText = HTTP_STATUS_TEXT[status] || (status >= 200 && status < 300 ? 'OK' : 'Error');
-    const bodyStr = JSON.stringify(bodyObj);
-    if (typeof Response === 'function') {
-      return new Response(bodyStr, {
-        status,
-        statusText,
-        headers: { 'Content-Type': 'application/json; charset=utf-8' },
-      });
-    }
-    return {
-      ok: status >= 200 && status < 300,
-      status,
-      statusText,
-      headers: {
-        get: key => (String(key).toLowerCase() === 'content-type' ? 'application/json; charset=utf-8' : null),
-        [Symbol.iterator]: function* () {
-          yield ['content-type', 'application/json; charset=utf-8'];
-        },
-      },
-      clone() { return this; },
-      text: async () => bodyStr,
-      json: async () => JSON.parse(bodyStr),
-    };
-  }
-
-  function createSaveErrorResponse(err) {
-    const status = Number.isInteger(err?.status) && err.status >= 400 && err.status < 600 ? err.status : 503;
-    const kapCode = Number.isInteger(err?.kapCode) ? err.kapCode : status === 409 ? 40900 : 50300;
-    const msg = String(err?.message || '无法读取或合并最新增强模型配置，已中止保存，请重试。');
-    return createDaemonJsonResponse(status, { code: kapCode, msg, data: null });
   }
 
   function dispatchOfficialConfigChanged() {
@@ -502,8 +648,8 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
 
   async function forwardMergedProviderPut(providerId, expectedOrigin, payload, signal, { preserveCatalogImport = false } = {}) {
     if (signal?.aborted) throw abortReason(signal);
-    if (!preserveCatalogImport) ensureOpeningCapturedForProvider(providerId);
-    const activeFormOrigin = pendingFormOpen?.form?.isConnected ? pendingFormOpen.openingOrigin : '';
+    if (!preserveCatalogImport) opening.ensure(providerId);
+    const activeFormOrigin = opening.origin();
     if (resolveOfficialBase()?.origin !== expectedOrigin || (!preserveCatalogImport && activeFormOrigin && activeFormOrigin !== expectedOrigin)) {
       return createDaemonJsonResponse(409, {
         code: 40900,
@@ -511,12 +657,16 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
         data: null,
       });
     }
-    if (preserveCatalogImport) openingModels.delete(providerId);
+    if (preserveCatalogImport) opening.forget(providerId);
+    const draft = preserveCatalogImport ? null : mergePendingIntoModels(payload.models, providerId);
+    const effectivePayload = draft?.consumed.size ? { ...payload, models: draft.models } : payload;
+    const openingObj = preserveCatalogImport ? {} : opening.serialize(providerId);
+    for (const modelId of draft?.consumed.keys() ?? []) delete openingObj[modelId];
     const requestPayload = {
       providerId,
       expectedOrigin,
-      payload,
-      opening: preserveCatalogImport ? {} : serializeOpeningModels(providerId),
+      payload: effectivePayload,
+      opening: openingObj,
     };
     if (preserveCatalogImport) requestPayload.preserveCatalogImport = true;
     let result;
@@ -530,32 +680,15 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
     }
     if (signal?.aborted) throw abortReason(signal);
     if (!result || typeof result !== 'object' || Array.isArray(result)) return createSaveErrorResponse(null);
+    if (draft?.consumed.size) consumePendingEntries(draft.consumed.values());
     if (preserveCatalogImport) recentCatalogImports.delete(`${expectedOrigin}\n${providerId}`);
     if (!removed && enabled) {
-      const nextProviderId = typeof payload.new_id === 'string' && payload.new_id.trim() ? payload.new_id.trim() : providerId;
-      if (nextProviderId !== providerId) openingModels.delete(providerId);
-      openingModels.set(nextProviderId, buildNextOpening(payload, result.mergedModels));
-      if (pendingFormOpen?.openingCaptured) {
-        pendingFormOpen.openingCaptured.delete(providerId);
-        pendingFormOpen.openingCaptured.add(nextProviderId);
-      }
+      const nextProviderId = typeof effectivePayload.new_id === 'string' && effectivePayload.new_id.trim() ? effectivePayload.new_id.trim() : providerId;
+      opening.storeAfterSave(providerId, nextProviderId, payload, result.mergedModels);
       dispatchOfficialConfigChanged();
       scan();
     }
     return createDaemonJsonResponse(200, { code: 0, msg: '', data: result?.data ?? null });
-  }
-
-  async function readFetchJSON(input, init, signal) {
-    if (signal?.aborted) throw abortReason(signal);
-    try {
-      if (typeof init?.body === 'string') return JSON.parse(init.body);
-      if (init?.body == null && typeof Request === 'function' && input instanceof Request && input.body && !input.bodyUsed) {
-        return await raceWithSignal(input.clone().json(), signal);
-      }
-    } catch (err) {
-      if (signal?.aborted) throw abortReason(signal);
-    }
-    return null;
   }
 
   async function handleFetch(baseFetch, thisArg, input, init) {
@@ -577,12 +710,41 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
           }
           if (importedId) {
             recordCatalogImport(catalogImport.origin, importedId);
-            openingModels.delete(importedId);
+            opening.forget(importedId);
             scan();
           }
         }
         return res;
       });
+    }
+    const providerPost = matchProviderPost(input, init);
+    if (providerPost) {
+      const pendingStore = readPendingStore();
+      if (!pendingStore || pendingStore.size === 0) {
+        return baseFetch.call(thisArg, input, init);
+      }
+      const payload = await readFetchJSON(input, init, signal);
+      if (!payload || typeof payload !== 'object' || !Array.isArray(payload.models)) {
+        return baseFetch.call(thisArg, input, init);
+      }
+      const { models, consumed } = mergePendingIntoModels(payload.models);
+      if (!consumed.size || removed || !enabled || resolveOfficialBase()?.origin !== providerPost.origin) {
+        return baseFetch.call(thisArg, input, init);
+      }
+      if (signal?.aborted) throw abortReason(signal);
+      const body = JSON.stringify({ ...payload, models });
+      const res = await baseFetch.call(thisArg, input, { ...init, body });
+      if (res?.ok && !signal?.aborted) {
+        const data = typeof res.clone === 'function' ? await res.clone().json().catch(() => null) : null;
+        if (data?.code === 0 && !signal?.aborted) {
+          consumePendingEntries(consumed.values());
+          if (!removed && enabled) {
+            dispatchOfficialConfigChanged();
+            scan();
+          }
+        }
+      }
+      return res;
     }
     const matched = matchProviderPut(input, init);
     if (!matched) return baseFetch.call(thisArg, input, init);
@@ -626,7 +788,7 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
     timer = setTimeout(() => {
       timer = undefined;
       if (!enabled || removed) return;
-      capturePendingFormOpen();
+      opening.capture();
     }, 0);
   }
 
@@ -634,15 +796,12 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
     if (!enabled || removed) return;
     clearTimeout(timer);
     timer = undefined;
-    capturePendingFormOpen();
+    opening.capture();
   }
 
   function invalidate() {
     if (selfDispatching || !enabled || removed) return;
-    if (!pendingFormOpen || !pendingFormOpen.form?.isConnected || !isEditForm(pendingFormOpen.form)) {
-      pendingFormOpen = null;
-      openingModels.clear();
-    }
+    if (!opening.hasEditForm()) opening.clear();
     scan();
   }
 
@@ -654,7 +813,7 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
         if (record.type === 'attributes') {
           return Boolean(target && typeof target.closest === 'function' && target.closest(DIALOG_SELECTOR));
         }
-        if (pendingFormOpen && !pendingFormOpen.form?.isConnected) return true;
+        if (opening.isDetached()) return true;
         if (target && typeof target.closest === 'function' && target.closest(FORM_SELECTOR)) return true;
         const changed = [...(record.addedNodes || []), ...(record.removedNodes || [])];
         return changed.length === 0 || changed.some(isFormRelatedNode);
@@ -694,8 +853,7 @@ function createProviderEnhance({ request, officialOrigin, excludeOrigins, readOf
   function clearDecorations() {
     clearTimeout(timer);
     timer = undefined;
-    pendingFormOpen = null;
-    openingModels.clear();
+    opening.clear();
     recentCatalogImports.clear();
   }
 

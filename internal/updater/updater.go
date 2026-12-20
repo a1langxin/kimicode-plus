@@ -70,8 +70,6 @@ type Options struct {
 	HTTPClient               *http.Client
 	Now                      func() time.Time
 	OnStatusChange           func(Status)
-	AutoCheckInitialDelay    time.Duration
-	AutoCheckInterval        time.Duration
 }
 
 // LaunchdOptions describes the macOS login item that owns the resident core.
@@ -103,7 +101,6 @@ type Status struct {
 	DownloadedBytes   int64         `json:"downloadedBytes"`
 	TotalBytes        int64         `json:"totalBytes"`
 	LastAttempt       *UpdateResult `json:"lastAttempt,omitempty"`
-	AutoCheck         bool          `json:"autoCheck"`
 }
 
 type asset struct {
@@ -152,11 +149,6 @@ type Manager struct {
 	statusWake       chan struct{}
 	publishedState   string
 	publishedPercent int
-	lastCheck        time.Time
-
-	autoCheckWake chan struct{}
-	autoCheckOnce sync.Once
-	autoCheckDone chan struct{}
 }
 
 func New(options Options) *Manager {
@@ -183,8 +175,7 @@ func New(options Options) *Manager {
 		options.Executable = executable
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &Manager{options: options, ctx: ctx, cancel: cancel, status: Status{State: Idle, CurrentVersion: strings.TrimPrefix(options.CurrentVersion, "v")}, autoCheckWake: make(chan struct{}, 1)}
-	m.status.AutoCheck = readAutoCheck(options.DataDir)
+	m := &Manager{options: options, ctx: ctx, cancel: cancel, status: Status{State: Idle, CurrentVersion: strings.TrimPrefix(options.CurrentVersion, "v")}}
 	if options.HTTPClient != nil {
 		m.client = *options.HTTPClient
 	}
@@ -309,13 +300,8 @@ func (m *Manager) change(update func(*Status)) {
 	}
 }
 
-// commit replaces the whole status but keeps the auto-check preference, which
-// can change while a check that snapshotted the status is still in flight.
 func (m *Manager) commit(status Status) {
-	m.change(func(s *Status) {
-		status.AutoCheck = s.AutoCheck
-		*s = status
-	})
+	m.change(func(s *Status) { *s = status })
 }
 
 func (m *Manager) statusAdvanced(status Status) bool {
@@ -383,18 +369,10 @@ func (m *Manager) Check(ctx context.Context) (Status, error) {
 }
 
 // check performs a foreground check for callers that already own m.operation.
-func (m *Manager) check(ctx context.Context) (Status, error) {
-	return m.checkInternal(ctx, false)
-}
-
-func (m *Manager) checkInternal(ctx context.Context, silent bool) (response Status, err error) {
+func (m *Manager) check(ctx context.Context) (response Status, err error) {
 	if m.configErr != nil {
 		return m.Status(), m.configErr
 	}
-	m.mu.RLock()
-	previous := m.status
-	m.mu.RUnlock()
-	previousArchive, previousChecksums := m.archive, m.checksums
 	status := Status{State: Checking, CurrentVersion: strings.TrimPrefix(m.options.CurrentVersion, "v"), ReleaseURL: m.defaultReleaseURL()}
 	m.archive, m.checksums = asset{}, asset{}
 	m.commit(status)
@@ -409,17 +387,6 @@ func (m *Manager) checkInternal(ctx context.Context, silent bool) (response Stat
 	published, err := m.latest(ctx)
 	status.CheckedAt = m.options.Now().UTC().Format(time.RFC3339)
 	defer func() {
-		if err != nil && silent && preservedOnSilentFailure(previous.State) {
-			m.archive, m.checksums = previousArchive, previousChecksums
-			m.commit(previous)
-			response = m.Status()
-			return
-		}
-		if err == nil {
-			m.mu.Lock()
-			m.lastCheck = m.options.Now()
-			m.mu.Unlock()
-		}
 		m.commit(status)
 		response = m.Status()
 	}()

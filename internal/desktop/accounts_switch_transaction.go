@@ -16,27 +16,33 @@ type accountSwitchTransaction struct {
 	service             *NativeService
 	target              *accountSwitchTarget
 	source, destination switchProvider
-	providerExists      bool
 	keysDiffer          bool
+	initialProvider     map[string]any
 
-	credentialPath        string
-	backupPath            string
-	original              []byte
-	hadOriginal           bool
-	tryExistingCredential bool
-	credentialWritten     bool
+	credentialPath           string
+	backupPath               string
+	original                 []byte
+	hadOriginal              bool
+	tryExistingCredential    bool
+	credentialWriteAttempted bool
+	verifiedCredential       []byte
+	verifiedProfile          *AccountProfile
 
 	sourceSnapshot   *accountRecordSnapshot
 	autoSavedID      string
-	patchAttempted   bool
 	previousProvider map[string]any
+	writtenProvider  map[string]any
 }
 
 func (s *NativeService) beginAccountSwitch(ctx context.Context, target *accountSwitchTarget) (*accountSwitchTransaction, error) {
-	targetRow, targetSecret := target.row, target.secret
-	currentOAuthKey, currentOAuthHost, currentBaseURL, providerExists, configErr := s.readManagedProviderConfig(ctx)
-	targetOAuthKey := firstNonEmpty(targetSecret.OAuthKey, targetRow.OAuthKey, currentOAuthKey, defaultManagedOAuthKey)
-	targetCredPath, err := s.kimiCredentialPath(targetOAuthKey)
+	initial, providerExists, err := s.readManagedProviderObject(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("切换前无法读取官方供应商配置：%w", err)
+	}
+	rawKey, host, baseURL := managedProviderRoute(initial)
+	source := switchProvider{oauthKey: resolveManagedRuntimeOAuthKey(rawKey, host, baseURL), oauthHost: host, baseURL: baseURL}
+	destination := target.switchProvider()
+	targetCredPath, err := s.kimiCredentialPath(destination.oauthKey)
 	if err != nil {
 		return nil, err
 	}
@@ -47,37 +53,45 @@ func (s *NativeService) beginAccountSwitch(ctx context.Context, target *accountS
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("无法检查恢复备份 %s：%w", backupPath, err)
 	}
-	if configErr != nil {
-		return nil, fmt.Errorf("切换前无法读取官方供应商配置：%w", configErr)
+	tx := &accountSwitchTransaction{
+		service: s, target: target,
+		source: source, destination: destination, initialProvider: initial,
+		keysDiffer:     source.oauthKey != destination.oauthKey,
+		credentialPath: targetCredPath, backupPath: backupPath,
 	}
-	currentProfile, _, _ := s.readOfficialUserInfo(ctx)
-	s.waitForOAuthRefreshLock(ctx, targetOAuthKey)
-
-	// Each OAuth key owns a separate credential file. The outgoing account must be
-	// re-snapshotted from its own file; the target path can already hold a stale
-	// token for a different account and must never be written into currentProfile.
-	keysDiffer := sanitizeOAuthKey(currentOAuthKey) != sanitizeOAuthKey(targetOAuthKey)
-	resnapshotCurrent := providerExists && strings.TrimSpace(currentOAuthKey) != ""
-	var currentCredPath string
-	if resnapshotCurrent {
-		currentCredPath, err = s.kimiCredentialPath(currentOAuthKey)
-		if err != nil {
-			return nil, err
+	var currentProfile *AccountProfile
+	var sourceCredential []byte
+	var sourceReadErr error
+	var status int
+	var msg string
+	if providerExists {
+		readSource := func() error {
+			provider, _, err := s.readManagedProviderObject(ctx)
+			if err != nil {
+				return err
+			}
+			if !matchingSwitchFields(provider, initial) {
+				return errors.New("核验当前账号时官方供应商配置已变化")
+			}
+			return nil
 		}
-		if keysDiffer {
-			s.waitForOAuthRefreshLock(ctx, currentOAuthKey)
+		currentProfile, sourceCredential, status, msg, sourceReadErr = s.readSwitchCredentialIdentity(ctx, source.oauthKey, readSource)
+		if sourceReadErr == nil && currentProfile == nil && !isRejectedAccountCredential(status) {
+			return nil, fmt.Errorf("无法确认当前账号凭据的身份：%s", msg)
 		}
+	} else if !tx.keysDiffer {
+		sourceCredential, sourceReadErr = s.readOAuthCredential(ctx, source.oauthKey)
 	}
-
-	targetBackupBytes, readErr := os.ReadFile(targetCredPath)
-	hadTargetCredential := readErr == nil
-	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
-		return nil, fmt.Errorf("无法读取目标凭据文件：%w", readErr)
+	if sourceReadErr != nil && !errors.Is(sourceReadErr, os.ErrNotExist) {
+		return nil, fmt.Errorf("核验当前账号凭据失败：%w", sourceReadErr)
+	}
+	if err := tx.captureOriginalCredential(ctx, sourceCredential, sourceReadErr == nil); err != nil {
+		return nil, err
 	}
 
 	// Step 4: Reserve the recovery backup before changing credentials or configuration.
-	backupData := targetBackupBytes
-	if !hadTargetCredential {
+	backupData := tx.original
+	if !tx.hadOriginal {
 		backupData = []byte("EKD: no credential file existed before the switch\n")
 	}
 	if err := writeAccountSwitchBackup(backupPath, backupData); err != nil {
@@ -87,30 +101,31 @@ func (s *NativeService) beginAccountSwitch(ctx context.Context, target *accountS
 		return nil, fmt.Errorf("写入恢复备份 %s 失败：%w", backupPath, err)
 	}
 
-	tx := &accountSwitchTransaction{
-		service: s, target: target,
-		source: switchProvider{oauthKey: currentOAuthKey, oauthHost: currentOAuthHost, baseURL: currentBaseURL},
-		destination: switchProvider{
-			oauthKey:  targetOAuthKey,
-			oauthHost: firstNonEmpty(targetSecret.OAuthHost, targetRow.OAuthHost),
-			baseURL:   firstNonEmpty(targetSecret.BaseURL, targetRow.BaseURL, defaultManagedBaseURL),
-		},
-		providerExists: providerExists, keysDiffer: keysDiffer,
-		credentialPath: targetCredPath, backupPath: backupPath,
-		original: targetBackupBytes, hadOriginal: hadTargetCredential,
-	}
-	if resnapshotCurrent && currentProfile != nil {
-		if err := tx.saveOutgoing(ctx, currentProfile, currentCredPath); err != nil {
+	if currentProfile != nil {
+		if err := tx.saveOutgoing(ctx, currentProfile, sourceCredential); err != nil {
 			return nil, err
 		}
 	}
 	// For independent files, try the existing credential first. It may be newer than the vault.
-	if keysDiffer && hadTargetCredential {
-		if fields, err := parseRawTokenFields(targetBackupBytes); err == nil && !tokenIsRevokedOrEmpty(fields) {
+	if tx.keysDiffer && tx.hadOriginal {
+		if fields, err := parseRawTokenFields(tx.original); err == nil && !tokenIsRevokedOrEmpty(fields) {
 			tx.tryExistingCredential = fields.ExpiresAt == 0 || time.Now().Unix() < fields.ExpiresAt-60
 		}
 	}
 	return tx, nil
+}
+
+func (tx *accountSwitchTransaction) captureOriginalCredential(ctx context.Context, sourceCredential []byte, hadSourceCredential bool) error {
+	data, err := tx.service.readOAuthCredential(ctx, tx.destination.oauthKey)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("无法读取目标凭据文件：%w", err)
+	}
+	exists := err == nil
+	if !tx.keysDiffer && (exists != hadSourceCredential || !bytes.Equal(data, sourceCredential)) {
+		return switchCredentialConflict()
+	}
+	tx.original, tx.hadOriginal = data, exists
+	return nil
 }
 
 func (tx *accountSwitchTransaction) removeBackup() error {
@@ -121,14 +136,7 @@ func (tx *accountSwitchTransaction) removeBackup() error {
 }
 
 // Until the first upsert there is nothing to undo except the backup itself.
-func (tx *accountSwitchTransaction) saveOutgoing(ctx context.Context, profile *AccountProfile, path string) error {
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return errors.Join(fmt.Errorf("无法读取当前账号凭据文件：%w", err), tx.removeBackup())
-	}
+func (tx *accountSwitchTransaction) saveOutgoing(ctx context.Context, profile *AccountProfile, data []byte) error {
 	if fields, err := parseRawTokenFields(data); err != nil || tokenIsRevokedOrEmpty(fields) {
 		return nil
 	}
@@ -163,66 +171,37 @@ func (tx *accountSwitchTransaction) saveOutgoing(ctx context.Context, profile *A
 	return nil
 }
 
-func (tx *accountSwitchTransaction) writeTargetCredential() error {
-	tx.credentialWritten = true
+func (tx *accountSwitchTransaction) writeTargetCredential(ctx context.Context) error {
+	release, err := tx.service.acquireOAuthRefreshLock(ctx, tx.destination.oauthKey)
+	if err != nil {
+		return fmt.Errorf("写入目标账号前无法获取刷新锁：%w", err)
+	}
+	defer release()
+	current, readErr := os.ReadFile(tx.credentialPath)
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return fmt.Errorf("写入前复核目标凭据失败：%w", readErr)
+	}
+	if tx.hadOriginal != (readErr == nil) || !bytes.Equal(tx.original, current) {
+		return errors.New("切换期间目标凭据已变化，请重新切换")
+	}
+	tx.credentialWriteAttempted = true
 	if err := tx.service.writeCredentialFile(tx.credentialPath, tx.target.secret.RawCredential); err != nil {
 		return fmt.Errorf("写入目标账号凭据失败：%w", err)
 	}
 	return nil
 }
 
-// The official client may have refreshed the credential while verifying the profile.
-func (tx *accountSwitchTransaction) saveVerifiedCredential(ctx context.Context, profile *AccountProfile) error {
-	data, err := os.ReadFile(tx.credentialPath)
-	if err != nil {
-		return nil
-	}
-	if fields, err := parseRawTokenFields(data); err != nil || tokenIsRevokedOrEmpty(fields) {
-		return nil
-	}
+func (tx *accountSwitchTransaction) saveTargetCredential(ctx context.Context) error {
 	dest := tx.destination
-	_, err = tx.service.upsertAccountWithSecret(ctx, profile, data, dest.oauthKey, dest.oauthHost, dest.baseURL, tx.target.row.Label)
+	_, err := tx.service.upsertAccountWithSecret(ctx, tx.verifiedProfile, tx.verifiedCredential, dest.oauthKey, dest.oauthHost, dest.baseURL, tx.target.row.Label)
 	return err
 }
 
-// A newly refreshed independent file must survive rollback, even if persisting the refresh fails.
-func (tx *accountSwitchTransaction) preserveRefresh(ctx context.Context) (bool, error) {
-	data, err := os.ReadFile(tx.credentialPath)
-	if err != nil || bytes.Equal(bytes.TrimSpace(data), bytes.TrimSpace(tx.target.secret.RawCredential)) {
-		return false, nil
-	}
-	if !tx.credentialWritten && bytes.Equal(bytes.TrimSpace(data), bytes.TrimSpace(tx.original)) {
-		return false, nil
-	}
-	if fields, err := parseRawTokenFields(data); err != nil || tokenIsRevokedOrEmpty(fields) {
-		return false, nil
-	}
-	row, dest := tx.target.row, tx.destination
-	profile := &AccountProfile{UserID: row.UserID, Nickname: row.Nickname, Avatar: row.Avatar, Plan: row.Plan, Region: row.Region}
-	_, err = tx.service.upsertAccountWithSecret(ctx, profile, data, dest.oauthKey, dest.oauthHost, dest.baseURL, row.Label)
-	return true, err
-}
-
 func (tx *accountSwitchTransaction) rollback(cause error) error {
-	var credentialErr, recordErr, configErr error
+	refreshed, credentialErr := tx.restoreCredential()
+	var recordErr, configErr error
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if tx.credentialWritten || (tx.keysDiffer && tx.tryExistingCredential) {
-		refreshed, err := tx.preserveRefresh(ctx)
-		if err != nil {
-			recordErr = errors.Join(recordErr, fmt.Errorf("保留目标账号刷新令牌失败：%w", err))
-		}
-		if tx.credentialWritten && !(refreshed && tx.keysDiffer) {
-			if tx.hadOriginal {
-				credentialErr = writeFileAtomic0600(tx.credentialPath, tx.original)
-			} else if err := os.Remove(tx.credentialPath); !errors.Is(err, os.ErrNotExist) {
-				credentialErr = err
-			}
-			if credentialErr != nil {
-				credentialErr = fmt.Errorf("恢复凭据文件失败：%w", credentialErr)
-			}
-		}
-	}
 	if err := tx.service.restoreAccountRecord(ctx, tx.sourceSnapshot); err != nil {
 		recordErr = errors.Join(recordErr, fmt.Errorf("恢复当前账号凭据库记录失败：%w", err))
 	}
@@ -231,8 +210,13 @@ func (tx *accountSwitchTransaction) rollback(cause error) error {
 			recordErr = errors.Join(recordErr, fmt.Errorf("清理切换前临时保存的当前账号失败：%w", err))
 		}
 	}
-	if tx.patchAttempted {
-		if err := tx.restoreProvider(ctx); err != nil {
+	if refreshed {
+		if err := tx.saveTargetCredential(ctx); err != nil {
+			recordErr = errors.Join(recordErr, fmt.Errorf("保留目标账号刷新令牌失败：%w", err))
+		}
+	}
+	if tx.writtenProvider != nil {
+		if err := tx.restoreProvider(); err != nil {
 			configErr = fmt.Errorf("恢复官方供应商配置失败：%w", err)
 		}
 	}

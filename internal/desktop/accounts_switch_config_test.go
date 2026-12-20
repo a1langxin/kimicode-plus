@@ -61,17 +61,18 @@ type switchConfigServer struct {
 	latest            map[string]any
 	posts             []map[string]any
 	getsAfterPatch    int
-	rollbackReadFails bool
+	failure           string
 	readFailureServed bool
 }
 
-func newSwitchConfigFixture(t *testing.T, rollbackReadFails bool) (*NativeService, *fakeAccountKAP, AccountSummary, *switchConfigServer) {
+func newSwitchConfigFixture(t *testing.T, failure string) (*NativeService, *fakeAccountKAP, AccountSummary, *switchConfigServer) {
 	t.Helper()
-	service, fake, _ := newAccountTestService(t)
+	service, fake, vault := newAccountTestService(t)
 	_, accB := saveTwoTestAccounts(t, service, fake)
+	setTestAccountOAuthKey(t, service, vault, accB, "account-b")
 	rec := &switchConfigServer{
-		initial:           legacySwitchProvider(),
-		rollbackReadFails: rollbackReadFails,
+		initial: legacySwitchProvider(),
+		failure: failure,
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimPrefix(r.URL.Path, NativeAPI) == "/config" {
@@ -97,13 +98,18 @@ func (s *switchConfigServer) serveConfig(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		s.getsAfterPatch++
-		if s.rollbackReadFails && s.getsAfterPatch >= 2 {
+		if s.failure == "before rollback" && s.getsAfterPatch >= 2 || s.failure == "after rollback" && len(s.posts) == 2 {
 			s.readFailureServed = true
 			w.WriteHeader(http.StatusInternalServerError)
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 500, "msg": "config unavailable"})
 			return
 		}
-		writeSwitchConfigEnvelope(w, s.latest)
+		latest := s.latest
+		if s.getsAfterPatch == 1 && s.failure != "concurrent baseUrl" {
+			latest = maps.Clone(latest)
+			latest["baseUrl"] = "https://readback-mismatch.example/v1"
+		}
+		writeSwitchConfigEnvelope(w, latest)
 	case http.MethodPost:
 		var patch map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
@@ -111,9 +117,9 @@ func (s *switchConfigServer) serveConfig(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		s.posts = append(s.posts, patch)
+		providers, _ := patch["providers"].(map[string]any)
+		provider, _ := providers[defaultManagedProviderID].(map[string]any)
 		if len(s.posts) == 1 {
-			providers, _ := patch["providers"].(map[string]any)
-			provider, _ := providers[defaultManagedProviderID].(map[string]any)
 			oauth, ok := provider["oauth"].(map[string]any)
 			if !ok {
 				http.Error(w, "missing oauth", http.StatusBadRequest)
@@ -122,10 +128,14 @@ func (s *switchConfigServer) serveConfig(w http.ResponseWriter, r *http.Request)
 			// Simulate an unrelated writer without changing the captured request.
 			s.latest = maps.Clone(provider)
 			s.latest["concurrentTop"] = "keep-concurrent-top"
-			s.latest["baseUrl"] = "https://concurrent.example/v1"
+			if s.failure == "concurrent baseUrl" {
+				s.latest["baseUrl"] = "https://concurrent.example/v1"
+			}
 			updated := maps.Clone(oauth)
 			updated["concurrentOAuth"] = "keep-concurrent-oauth"
 			s.latest["oauth"] = updated
+		} else if s.failure != "rollback ignored" {
+			s.latest = provider
 		}
 		writeNativeTestEnvelope(w, map[string]any{"ok": true})
 	}
@@ -176,7 +186,7 @@ func assertSwitchRollbackFiles(t *testing.T, fake *fakeAccountKAP, targetKey str
 }
 
 func TestAccountSwitchConfigReadbackMismatchRollsBackPreservingConcurrentFields(t *testing.T) {
-	service, fake, accB, rec := newSwitchConfigFixture(t, false)
+	service, fake, accB, rec := newSwitchConfigFixture(t, "")
 	targetKey, err := switchAccountForConfigTest(t, service, fake, accB)
 	if err == nil || !strings.Contains(err.Error(), "官方供应商配置回读校验未通过") || !strings.Contains(err.Error(), "已自动恢复原账号") {
 		t.Fatalf("switch error = %v", err)
@@ -187,7 +197,7 @@ func TestAccountSwitchConfigReadbackMismatchRollsBackPreservingConcurrentFields(
 	}
 	wantRollback := map[string]any{
 		"type":          "kimi",
-		"baseUrl":       "https://legacy.example/v1",
+		"base_url":      "https://legacy.example/v1",
 		"apiKey":        "",
 		"keepTop":       "keep-top",
 		"concurrentTop": "keep-concurrent-top",
@@ -196,7 +206,8 @@ func TestAccountSwitchConfigReadbackMismatchRollsBackPreservingConcurrentFields(
 			"key":             "oauth/kimi-code",
 			"keepOAuth":       "keep-oauth",
 			"concurrentOAuth": "keep-concurrent-oauth",
-			"oauthHost":       "https://legacy-oauth.example",
+			"host":            "https://legacy-oauth.example",
+			"oauth_host":      "https://legacy-oauth.example",
 		},
 	}
 	if !reflect.DeepEqual(posts[1], wantRollback) {
@@ -205,24 +216,48 @@ func TestAccountSwitchConfigReadbackMismatchRollsBackPreservingConcurrentFields(
 	assertSwitchRollbackFiles(t, fake, targetKey)
 }
 
-func TestAccountSwitchConfigRollbackFallsBackToPreviousProvider(t *testing.T) {
-	service, fake, accB, rec := newSwitchConfigFixture(t, true)
-	targetKey, err := switchAccountForConfigTest(t, service, fake, accB)
-	if err == nil || !strings.Contains(err.Error(), "官方供应商配置回读校验未通过") || !strings.Contains(err.Error(), "已自动恢复原账号") {
-		t.Fatalf("switch error = %v", err)
+func TestAccountSwitchConfigRollbackReportsConflictsAndReadbackFailures(t *testing.T) {
+	for _, tc := range []struct {
+		failure string
+		message string
+		posts   int
+	}{
+		{"before rollback", "回滚前读取失败", 1},
+		{"after rollback", "回滚后回读失败", 2},
+		{"rollback ignored", "回滚后回读不符", 2},
+		{"concurrent baseUrl", "baseUrl 发生并发修改", 1},
+	} {
+		t.Run(tc.failure, func(t *testing.T) {
+			service, fake, accB, rec := newSwitchConfigFixture(t, tc.failure)
+			targetKey, err := switchAccountForConfigTest(t, service, fake, accB)
+			if err == nil || !strings.Contains(err.Error(), "官方供应商配置回读校验未通过") ||
+				!strings.Contains(err.Error(), tc.message) || strings.Contains(err.Error(), "已自动恢复原账号") {
+				t.Fatalf("switch error = %v", err)
+			}
+			rec.mu.Lock()
+			defer rec.mu.Unlock()
+			if len(rec.posts) != tc.posts {
+				t.Fatalf("POST /config count = %d, want %d", len(rec.posts), tc.posts)
+			}
+			firstPatch := rec.posts[0]["providers"].(map[string]any)[defaultManagedProviderID]
+			if want := expectedSwitchPatchProvider(targetKey); !reflect.DeepEqual(firstPatch, want) {
+				t.Fatalf("first /config provider = %#v, want %#v", firstPatch, want)
+			}
+			if strings.HasSuffix(tc.failure, " rollback") && !rec.readFailureServed {
+				t.Fatal("rollback config read failure was not served")
+			}
+			if tc.failure == "concurrent baseUrl" && rec.latest["baseUrl"] != "https://concurrent.example/v1" {
+				t.Fatalf("concurrent base URL was overwritten: %#v", rec.latest)
+			}
+			if _, err := os.Stat(fake.credPathFor(targetKey) + ".ekd-bak"); err != nil {
+				t.Fatalf("recovery backup not preserved: %v", err)
+			}
+			if _, err := os.Stat(fake.credPathFor(targetKey)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("target credential was not removed: %v", err)
+			}
+			if got := fake.readDiskTokenFor(t, "kimi-code").AccessToken; got != "tok-acc-a-secret-1" {
+				t.Fatal("current credential file changed after rollback")
+			}
+		})
 	}
-	posts := rec.postedProviders(t)
-	if want := expectedSwitchPatchProvider(targetKey); !reflect.DeepEqual(posts[0], want) {
-		t.Fatalf("first /config provider = %#v, want %#v", posts[0], want)
-	}
-	if want := legacySwitchProvider(); !reflect.DeepEqual(posts[1], want) {
-		t.Fatalf("rollback /config provider = %#v, want %#v", posts[1], want)
-	}
-	rec.mu.Lock()
-	served := rec.readFailureServed
-	rec.mu.Unlock()
-	if !served {
-		t.Fatal("rollback config read failure was not served")
-	}
-	assertSwitchRollbackFiles(t, fake, targetKey)
 }

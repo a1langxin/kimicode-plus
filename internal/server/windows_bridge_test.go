@@ -2,20 +2,16 @@ package server
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/json"
+	"enhancedkimi/internal/security"
+	"enhancedkimi/internal/storage"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
-
-	"enhancedkimi/internal/security"
-	"enhancedkimi/internal/storage"
 )
 
 func TestWindowsBridgeSessionAndRPCDispatch(t *testing.T) {
@@ -199,32 +195,6 @@ func TestWindowsBridgeUnsupportedPluginFeatures(t *testing.T) {
 	}
 }
 
-func TestWindowsBridgeFilePickerOptions(t *testing.T) {
-	picker, err := parseWindowsPickerOptions(false, json.RawMessage(`{"title":"选择 ZIP 插件包","defaultPath":"C:\\Users\\测试","single":true,"filters":[{"name":"ZIP 插件包","extensions":["zip"]}]}`))
-	if err != nil || picker.Title != "选择 ZIP 插件包" || picker.DefaultPath != `C:\Users\测试` || !picker.Single || picker.Directory || picker.Filter != "ZIP 插件包|*.zip" {
-		t.Fatalf("picker: %+v (%v)", picker, err)
-	}
-	folder, err := parseWindowsPickerOptions(true, json.RawMessage(`{}`))
-	if err != nil || !folder.Directory || folder.Title != "选择项目文件夹" {
-		t.Fatalf("picker: %+v (%v)", folder, err)
-	}
-	if _, err := parseWindowsPickerOptions(false, json.RawMessage(`{"filters":[{"name":"ZIP","extensions":["zip;*.exe"]}]}`)); err == nil {
-		t.Fatal("accepted an invalid extension")
-	}
-}
-
-func TestWindowsPickerRejectsNoninteractiveDesktop(t *testing.T) {
-	if runtime.GOOS != "windows" || os.Getenv("EKD_TEST_NONINTERACTIVE_DESKTOP") != "1" {
-		t.Skip("requires the Windows OpenSSH session")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	_, code, err := showWindowsPicker(ctx, windowsPickerOptions{})
-	if code != "HOST_DIALOG_UNAVAILABLE" || err == nil || !strings.Contains(err.Error(), "交互桌面") {
-		t.Fatalf("noninteractive picker: %s (%v)", code, err)
-	}
-}
-
 // A compatible-mode client keeps one bridge key for as long as the core runs, so
 // a fixed twelve-hour expiry made every request fail at the twelve-hour mark even
 // though nothing had changed. The session now slides forward inside its last
@@ -396,7 +366,7 @@ func TestWindowsBridgeRateLimitAndAllowlist(t *testing.T) {
 	if rec := rpc("schedule.runNow", nil); !strings.Contains(rec.Body.String(), "BRIDGE_ACTION_DENIED") {
 		t.Fatalf("unknown action = %d %s", rec.Code, rec.Body)
 	}
-	for _, action := range []string{"sessions.compact", "providers.updateModel", "providers.updateModels", "providers.modelSuggestion", "providers.saveOfficialForm"} {
+	for _, action := range []string{"sessions.compact", "providers.updateModel", "providers.updateModels", "providers.modelSuggestion", "providers.catalogStatus", "providers.catalogRefresh", "providers.resolveModelPreview", "providers.discoverModels", "providers.saveOfficialForm"} {
 		if !allowedWindowsBridgeAction(action) {
 			t.Fatalf("expected %s in Windows bridge allowlist", action)
 		}

@@ -1,5 +1,6 @@
 import { CATEGORY_META, SHELL_TOOL_NAMES } from "./errors.js";
 import { normalizeStatusToken, prettyValue } from "./normalize.js";
+import { commandTargetSignature, isWindowsPathContext, looksLikeWindowsCommand } from "./shell-target.js";
 
 function parseObjectInput(raw) {
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
@@ -111,75 +112,6 @@ export function shellCwdFromInput(input) {
   return "";
 }
 
-// Non-target flags whose separate argument value is operational noise rather
-// than a target selector (e.g. timeouts, build flags, output paths, headers).
-// Target-defining flags (--directory, --cwd, --prefix, -p/--package, -run, -k…)
-// and boolean flags (-v, -race, -x, --verbose…) keep the following token so
-// distinct targets are never folded together.
-const NON_TARGET_VALUE_FLAG_NAMES = new Set([
-  "-o", "--output", "--output-file", "--outfile",
-  "-ldflags", "-gcflags", "-asmflags", "-timeout", "--timeout",
-  "--test-output", "-e", "--env", "--env-file", "-h", "--header",
-]);
-
-function isNonTargetValueFlag(tok) {
-  if (!/^(?:-{1,2})[a-zA-Z][\w-]*$/.test(tok)) return false;
-  return NON_TARGET_VALUE_FLAG_NAMES.has(tok) || NON_TARGET_VALUE_FLAG_NAMES.has(tok.toLowerCase());
-}
-
-function commandTargetSignature(command) {
-  const text = String(command ?? "")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!text) return "";
-  const segments = text.split(/\s*(?:&&|\|\||;)\s*/).filter(Boolean);
-  const parts = [];
-  let leadCwd = "";
-  for (const seg of segments) {
-    const cdMatch = /^(?:(?:cd|pushd)\s+)([^\s]+)$/i.exec(seg);
-    if (cdMatch) {
-      leadCwd = cdMatch[1].replace(/["'`]/g, "");
-      continue;
-    }
-    const stripped = seg.replace(/^(?:(?:cd|pushd)\s+[^\s]+\s*&&\s*)+/i, "");
-    const tokens = stripped.split(/\s+/).filter(Boolean);
-    const flagLike = /^-{1,2}[a-zA-Z][\w-]*(?:=.*)?$/;
-    const flagValueRe = /^[a-z_][\w.:-]*=/i;
-    const kept = [];
-    for (let i = 0; i < tokens.length && kept.length < 16; i += 1) {
-      const tok = tokens[i];
-      if (flagLike.test(tok)) {
-        const eq = tok.indexOf("=");
-        if (eq > 0) {
-          const flagName = tok.slice(0, eq);
-          const flagVal = tok.slice(eq + 1).replace(/["'`]/g, "");
-          if (isNonTargetValueFlag(flagName)) {
-            kept.push(flagName.toLowerCase());
-          } else {
-            kept.push(`${flagName.toLowerCase()}=${flagVal}`);
-          }
-          continue;
-        }
-        kept.push(tok);
-        const next = tokens[i + 1];
-        if (isNonTargetValueFlag(tok)
-          && next !== undefined
-          && !flagLike.test(next)
-          && !flagValueRe.test(next)) {
-          i += 1;
-        }
-        continue;
-      }
-      if (/^-/i.test(tok)) continue;
-      const cleaned = tok.replace(/["'`]/g, "");
-      kept.push(i === 0 ? cleaned.toLowerCase() : cleaned);
-    }
-    if (kept.length > 0) parts.push(kept.join(" "));
-  }
-  if (leadCwd) parts.unshift(`@cwd:${leadCwd}`);
-  return parts.join(" && ");
-}
-
 function shellCommandFromInput(input) {
   const obj = unwrapInputObject(input);
   if (obj) {
@@ -214,7 +146,10 @@ export function eventTargetSignature(event) {
   const cwd = String(event.cwd || "").trim();
   if (SHELL_TOOL_NAMES.has(toolLower)) {
     const command = shellCommandFromInput(event.input);
-    const sig = command ? commandTargetSignature(command) : "";
+    const windows = isWindowsPathContext(cwd)
+      || isWindowsPathContext(shellCwdFromInput(event.input))
+      || looksLikeWindowsCommand(command);
+    const sig = command ? commandTargetSignature(command, { windows }) : "";
     if (!sig) {
       return cwd ? `tool:${toolLower}@cwd:${cwd}` : `tool:${toolLower}`;
     }

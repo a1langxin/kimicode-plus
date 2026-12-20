@@ -12,6 +12,7 @@ import (
 
 	"enhancedkimi/internal/cache"
 	"enhancedkimi/internal/credentials"
+	"enhancedkimi/internal/extbridge"
 	"enhancedkimi/internal/httpx"
 	"enhancedkimi/internal/storage"
 	"enhancedkimi/internal/updater"
@@ -151,6 +152,14 @@ type NativeService struct {
 	idleConfigAt    time.Time
 	idleVerifyPoll  time.Duration
 	intentPrunedAt  time.Time
+
+	extBridgeEditMu           sync.Mutex
+	extBridgeMu               sync.Mutex
+	extBridge                 *extbridge.Manager
+	extBridgeCachedCatalog    configSnapshot
+	extBridgeClient           *http.Client
+	extBridgeDefaultClient    *http.Client
+	extBridgeDefaultTransport *http.Transport
 }
 
 func NewNativeService(db *sql.DB, kap *KAPClient, cwd string, safe func() bool) (*NativeService, error) {
@@ -173,6 +182,7 @@ func NewNativeService(db *sql.DB, kap *KAPClient, cwd string, safe func() bool) 
 		`ALTER TABLE session_keepalive_state ADD COLUMN binding_json TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE session_keepalive_state ADD COLUMN anchor_source TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE automation_intents ADD COLUMN guard_json TEXT NOT NULL DEFAULT ''`,
+		`CREATE TABLE extbridge_settings(id INTEGER PRIMARY KEY CHECK(id=1),config_json TEXT NOT NULL,updated_at TEXT NOT NULL)`,
 	}); err != nil {
 		return nil, err
 	}
@@ -217,6 +227,7 @@ func NewNativeService(db *sql.DB, kap *KAPClient, cwd string, safe func() bool) 
 }
 
 func (s *NativeService) Close() {
+	s.closeExtBridge()
 	s.cancel()
 	s.mu.Lock()
 	s.streamClosed = true
@@ -288,7 +299,11 @@ func (s *NativeService) Register(mux *http.ServeMux) {
 		if !httpx.Decode(w, r, &payload) {
 			return
 		}
-		value, err := s.Action(r.Context(), r.PathValue("action"), payload)
+		action := r.PathValue("action")
+		if isInteractiveExtBridgeAction(action) {
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(3 * time.Minute))
+		}
+		value, err := s.Action(r.Context(), action, payload)
 		if err != nil {
 			status := 422
 			code := "NATIVE_ACTION"
@@ -307,4 +322,12 @@ func (s *NativeService) Register(mux *http.ServeMux) {
 		}
 		httpx.JSON(w, 200, map[string]any{"value": value})
 	})
+}
+
+func isInteractiveExtBridgeAction(action string) bool {
+	switch action {
+	case "extbridge.takeover", "extbridge.cert.install", "extbridge.cert.uninstall", "extbridge.sysproxy.apply", "extbridge.sysproxy.restore":
+		return true
+	}
+	return false
 }

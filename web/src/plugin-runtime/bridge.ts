@@ -178,6 +178,10 @@ const ACTION_CAPABILITY: Record<string, string> = {
   "keepalive.list": "metrics:read",
   "sessions.compact": "automation:manage",
   "providers.modelSuggestion": "models:read",
+  "providers.catalogStatus": "models:read",
+  "providers.catalogRefresh": "models:read",
+  "providers.resolveModelPreview": "models:read",
+  "providers.discoverModels": "models:read",
   "providers.updateModel": "models:write",
   "providers.updateModels": "models:write",
 
@@ -185,6 +189,14 @@ const ACTION_CAPABILITY: Record<string, string> = {
   "ui.hud": "ui:hud",
   "workspace.worktrees": "workspace:read",
   "workspace.conflicts": "workspace:read",
+  "extbridge.status": "extbridge:manage",
+  "extbridge.save": "extbridge:manage",
+  "extbridge.takeover": "extbridge:manage",
+  "extbridge.cert.install": "extbridge:manage",
+  "extbridge.cert.uninstall": "extbridge:manage",
+  "extbridge.sysproxy.apply": "extbridge:manage",
+  "extbridge.sysproxy.restore": "extbridge:manage",
+  "extbridge.test": "extbridge:manage",
 };
 
 export function createBridge(options: BridgeOptions): Bridge {

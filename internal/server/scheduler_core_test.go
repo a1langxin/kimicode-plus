@@ -87,15 +87,7 @@ func TestSchedulerPluginGateAndUninstallCleanup(t *testing.T) {
 	}
 	defer engine.Close()
 	service.UseScheduler(engine)
-	manager.UseStopPluginWork(func(ctx context.Context, id string) error {
-		return engine.StopPlugin(ctx, id)
-	})
-	manager.UseOnUninstall(func(ctx context.Context, id string, deleteData bool) error {
-		if deleteData {
-			return engine.DeletePluginData(ctx, id)
-		}
-		return engine.StopPlugin(ctx, id)
-	})
+	wirePluginLifecycle(&App{pluginManager: manager, scheduler: engine})
 
 	if err := manager.ReleaseBundled(context.Background(), bundles); err != nil {
 		t.Fatal(err)

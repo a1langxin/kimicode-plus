@@ -1,11 +1,8 @@
+import { bucketsFromHistory, dayKey, usesLegacyUTCHours } from "./model/history.js";
+import { num } from "./model/number.js";
+
 const REFRESH_MS = 60_000;
 const TURNS_LIMIT = 120;
-
-function num(value) {
-  if (value == null || value === "" || typeof value === "boolean") return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
 
 /** cache.turns 的一行 -> 上游 turn.step.completed 的 payload。
  *  只带计数与模型名：这一层是「用量事件」，不是会话正文。 */
@@ -38,70 +35,6 @@ function stepEvent(step, sessionId, seq) {
       }
     }
   };
-}
-
-function bucketFromTotals(totals) {
-  return {
-    input: (num(totals.inputOther) || 0) + (num(totals.inputCacheRead) || 0) + (num(totals.inputCacheCreation) || 0),
-    output: num(totals.output) || 0,
-    cacheRead: num(totals.inputCacheRead) || 0
-  };
-}
-
-/** cache.history 的分桶 -> usageDaily 的 daily/hourly。
- *  键要与 metrics.usageHourKey / usageDayKey 同形（本地时间），图表才认得。 */
-export function bucketsFromHistory(history) {
-  const daily = {};
-  const hourly = {};
-  const unit = history?.unit === "hour" ? "hour" : "day";
-  const points = Array.isArray(history?.points) ? history.points : [];
-  const addBucket = (current, bucket) => {
-    current.input += bucket.input;
-    current.output += bucket.output;
-    current.cacheRead += bucket.cacheRead;
-    if (bucket.sub) {
-      const sub = current.sub || (current.sub = { input: 0, output: 0, cacheRead: 0 });
-      sub.input += bucket.sub.input;
-      sub.output += bucket.sub.output;
-      sub.cacheRead += bucket.sub.cacheRead;
-    }
-  };
-  const accumulate = (target, key, bucket) => {
-    const current = target[key] || { input: 0, output: 0, cacheRead: 0 };
-    addBucket(current, bucket);
-    target[key] = current;
-  };
-  for (const point of points) {
-    const totals = point?.totals;
-    if (!totals) continue;
-    // 桶口径与 metrics.addUsageToBucket 一致：input 记全部输入
-    const bucket = bucketFromTotals(totals);
-    if (point.sub) bucket.sub = bucketFromTotals(point.sub);
-    const keys = historyBucketKeys(point.bucket, unit);
-    if (!keys) continue;
-    const { day, hour } = keys;
-    accumulate(daily, day, bucket);
-    if (unit === "hour") accumulate(hourly, hour, bucket);
-  }
-  return { daily, hourly };
-}
-
-const pad = (value) => String(value).padStart(2, "0");
-const dayKey = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-
-function historyBucketKeys(bucket, unit) {
-  if (typeof bucket !== "string") return null;
-  const local = /^(\d{4}-\d{2}-\d{2})(?:T(\d{2}):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?)?$/.exec(bucket);
-  if (local && (unit === "hour") === Boolean(local[2])) {
-    const calendar = new Date(`${local[1]}T00:00:00Z`);
-    if (Number.isNaN(+calendar) || calendar.toISOString().slice(0, 10) !== local[1] || Number(local[2]) > 23) return null;
-    return { day: local[1], hour: `${local[1]}T${local[2]}` };
-  }
-  if (unit !== "hour" || !/(?:Z|[+-]\d{2}:?\d{2})$/.test(bucket)) return null;
-  const date = new Date(bucket);
-  if (Number.isNaN(+date)) return null;
-  const day = dayKey(date);
-  return { day, hour: `${day}T${pad(date.getHours())}` };
 }
 
 function currencySymbol(unit) {
@@ -328,7 +261,7 @@ export function startDatasource(ctx, push, getSessionId, shouldPollBalance = () 
   }
 
   function publishHistory(hours, days) {
-    const h24 = hours ? bucketsFromHistory(hours) : null;
+    const h24 = hours ? bucketsFromHistory(hours, usesLegacyUTCHours(hours, ctx.host?.version)) : null;
     const msg = {};
     if (days) dailyHistory = bucketsFromHistory(days).daily;
     if (days || h24) {

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -178,11 +177,10 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 	if err != nil {
 		return AccountSwitchResult{}, err
 	}
-	targetRow, targetSecret := target.row, target.secret
+	targetRow := target.row
 
 	// Step 1: Busy check across affected sessions (running turn, background subagents, official-reachable approvals).
-	targetOAuthPreview := firstNonEmpty(targetSecret.OAuthKey, targetRow.OAuthKey, defaultManagedOAuthKey)
-	busySessions, _, sessionsBefore, err := s.findBusySessionsWithImpact(ctx, targetOAuthPreview)
+	busySessions, _, sessionsBefore, err := s.findBusySessionsWithImpact(ctx, target.switchProvider().oauthKey)
 	if err != nil {
 		return AccountSwitchResult{}, fmt.Errorf("切换前检查会话状态失败：%w", err)
 	}
@@ -240,7 +238,7 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 		return AccountSwitchResult{}, err
 	}
 	if !tx.tryExistingCredential {
-		if err := tx.writeTargetCredential(); err != nil {
+		if err := tx.writeTargetCredential(ctx); err != nil {
 			return AccountSwitchResult{}, tx.rollback(err)
 		}
 	}
@@ -248,25 +246,14 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 		return AccountSwitchResult{}, tx.rollback(err)
 	}
 
-	// Step 5: Verify /oauth/userinfo matches target, models readable, host PID unchanged, sessions intact.
-	verifiedProfile, verifyStatus, verifyMsg := s.readOfficialUserInfo(ctx)
-	if tx.tryExistingCredential && (verifiedProfile == nil || verifiedProfile.UserID != targetRow.UserID) {
-		// The independent file did not identify the target. Retry with the saved credential.
-		if err := tx.writeTargetCredential(); err != nil {
-			return AccountSwitchResult{}, tx.rollback(err)
-		}
-		verifiedProfile, verifyStatus, verifyMsg = s.readOfficialUserInfo(ctx)
-	}
-	if verifiedProfile == nil {
-		if verifyStatus == http.StatusUnauthorized || verifyStatus == http.StatusForbidden {
-			err := tx.rollback(&NativeError{Code: "ACCOUNT_RELOGIN_REQUIRED", Message: "目标账号令牌已失效，请重新登录目标账号"})
+	// Step 5: Verify target credentials, models, host PID and sessions before commit.
+	if err := tx.verifyTargetCredential(ctx); err != nil {
+		var nativeErr *NativeError
+		rollbackErr := tx.rollback(err)
+		if errors.As(err, &nativeErr) && nativeErr.Code == "ACCOUNT_RELOGIN_REQUIRED" {
 			s.markAccountStatusIfVersion(ctx, targetRow.ID, targetRow.CredentialVersion, accountStatusReloginRequired, "目标账号令牌已被官方拒绝，需要重新登录")
-			return AccountSwitchResult{}, err
 		}
-		return AccountSwitchResult{}, tx.rollback(fmt.Errorf("切换后身份校验失败（%s）", firstNonEmpty(verifyMsg, "无法读取用户信息")))
-	}
-	if verifiedProfile.UserID != targetRow.UserID {
-		return AccountSwitchResult{}, tx.rollback(fmt.Errorf("切换后身份不匹配（返回 %s，期望 %s）", verifiedProfile.UserID, targetRow.UserID))
+		return AccountSwitchResult{}, rollbackErr
 	}
 	if _, err := s.kap.Models(ctx); err != nil {
 		return AccountSwitchResult{}, tx.rollback(fmt.Errorf("切换后读取模型列表失败：%w", err))
@@ -292,7 +279,11 @@ func (s *NativeService) executeAccountSwitchWithOptions(ctx context.Context, opt
 	if forcedWhileBusy {
 		warnings = append(warnings, fmt.Sprintf("本次在 %d 个会话运行期间强制切换了账号，这些会话的后续请求将改用新账号。", len(busySessions)))
 	}
-	if err := tx.saveVerifiedCredential(ctx, verifiedProfile); err != nil {
+	if err := tx.recheckVerifiedCredential(ctx); err != nil {
+		return AccountSwitchResult{}, tx.rollback(err)
+	}
+	verifiedProfile := tx.verifiedProfile
+	if err := tx.saveTargetCredential(ctx); err != nil {
 		warnings = append(warnings, fmt.Sprintf("切换已生效，但同步目标账号最新令牌到凭据库失败：%v", err))
 	}
 

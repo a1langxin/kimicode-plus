@@ -1,6 +1,5 @@
-import type { PluginList, PluginRecord, PluginUpdateItem, PluginUpdateStatus } from "../api.js";
+import type { PluginRecord, PluginUpdateItem, PluginUpdateStatus } from "../api.js";
 import type { IconName } from "../components/iconNames.js";
-import type { AddonFeatures } from "../native.js";
 
 export type PluginCategoryKey = "core" | "workflow" | "automation" | "diagnostics" | "appearance";
 
@@ -139,6 +138,15 @@ export const OFFICIAL_EXTENSION_LIST: readonly ExtensionMeta[] = [
     entryHint: "输入框工具栏「免确认」",
     icon: "check",
     order: 150,
+  },
+  {
+    id: "kimicode-plus.browser-ext",
+    category: "workflow",
+    displayName: "浏览器扩展桥接",
+    shortDescription: "把 Kimi Code 已配置的全部模型接入 Chrome / Edge 的 Kimi 官方浏览器扩展，支持网页划词替换，并与 KimiWork + 零冲突共存。",
+    entryHint: "设置 → 通用 / 扩展插件",
+    icon: "external",
+    order: 160,
   },
 
   // 3. 自动执行与盯盘
@@ -476,20 +484,10 @@ export function buildCatalogGroups(input: {
   return { installedCount, availableCount, groups, sections };
 }
 
-export interface PluginSettingsSnapshotCache {
-  list: PluginList | null;
-  updates: PluginUpdateStatus | null;
-  features: AddonFeatures | null;
-}
-
-export const pluginSettingsCache: PluginSettingsSnapshotCache = {
-  list: null,
-  updates: null,
-  features: null,
-};
-
-export function resetPluginSettingsCache(): void {
-  pluginSettingsCache.list = null;
-  pluginSettingsCache.updates = null;
-  pluginSettingsCache.features = null;
-}
+export { pluginSettingsCache, resetPluginSettingsCache, type PluginSettingsSnapshotCache } from "./pluginSettingsCache.js";
+export {
+  BROWSER_EXT_NOTICE_ID,
+  FEATURE_NOTICE_DISMISS_KEY,
+  isBrowserExtSpotlightDismissed,
+  markBrowserExtSpotlightDismissed,
+} from "./browserExtNotice.js";

@@ -19,6 +19,7 @@ const source = (path: string) => readFileSync(path, "utf8");
 
 test("KimiCode+ settings tab is slimmed to diagnostics, safe mode, quick catalog entry, collapsible advanced diagnostics, and fallbacks", () => {
   const surface = source("src/components/SettingsSurface.tsx");
+  const featureEntries = source("src/components/settingsFeatureEntries.ts");
   assert.equal(surface.includes("CacheSettingsSurface"), false, "built-in CacheSettingsSurface should be retired");
   assert.equal(surface.includes("<CacheSettings"), false, "built-in CacheSettings should be retired from core settings");
   assert.equal(surface.includes("<NativeSettings"), false, "built-in NativeSettings should be retired from core settings");
@@ -46,7 +47,9 @@ test("KimiCode+ settings tab is slimmed to diagnostics, safe mode, quick catalog
   assert.ok(surface.includes(">状态与诊断<"));
   assert.ok(surface.includes(">功能入口<"));
   assert.ok(surface.includes('data-ekd-entry-summary="true"'));
-  assert.ok(surface.includes('where: "插件 → KimiCode+"'), "entry summary must point directly to 插件 → KimiCode+");
+  assert.ok(featureEntries.includes('where: "插件 → KimiCode+"'), "entry summary must point directly to 插件 → KimiCode+");
+  assert.ok(featureEntries.includes('label: "浏览器扩展桥接"'), "entry summary must include browser extension bridge");
+  assert.ok(featureEntries.includes('focusPluginId: "kimicode-plus.browser-ext"'), "browser-ext entry must focus its plugin card");
   assert.equal(surface.includes('label: "实验室"'), false, "lab entry must be removed from settings summary");
 });
 
@@ -137,8 +140,8 @@ test("enhanced plugins keep the 增强插件 name, mount into the official plugi
   }
   const kct = source("../plugins/kct/renderer.js");
   assert.ok(kct.includes('ctx.ui.openSettings("plugins-ekd")'), "KCT settings must open the enhanced section in the official plugins tab");
-  assert.ok(pluginSettings.includes('name === "net:https"'), "the broad HTTPS grant needs accurate consent copy");
-  assert.ok(pluginSettings.includes("访问任意公网 HTTPS 服务"));
+  assert.ok(source("src/components/pluginCapabilityCopy.ts").includes('name === "net:https"'), "the broad HTTPS grant needs accurate consent copy");
+  assert.ok(source("src/components/pluginCapabilityCopy.ts").includes("访问任意公网 HTTPS 服务"));
 });
 
 test("the active host keeps the enhanced plugins name and mount point without a standalone shell", () => {
@@ -296,13 +299,10 @@ test("KCT migration panel always queries migration status and surfaces reappeare
     false,
     "KctMigrationPanel must not be hidden solely because the plugin is enabled",
   );
-  assert.ok(pluginSettings.includes("resolveKctMigrationView"));
-  assert.ok(pluginSettings.includes("bindKctMigrationReload"));
-  assert.ok(pluginSettings.includes("重新检测到独立版 KCT"));
-  const panelBlock = pluginSettings.slice(
-    pluginSettings.indexOf("function KctMigrationPanel("),
-    pluginSettings.indexOf("function MonitorMigrationPanel("),
-  );
+  const panelBlock = source("src/components/KctMigrationPanel.tsx");
+  assert.ok(panelBlock.includes("resolveKctMigrationView"));
+  assert.ok(panelBlock.includes("bindKctMigrationReload"));
+  assert.ok(panelBlock.includes("重新检测到独立版 KCT"));
   assert.ok(panelBlock.includes("bindKctMigrationReload(window, document, report.reload)"));
   assert.ok(panelBlock.includes("[pluginEnabled, report.reload]"));
   const recheckMatches = panelBlock.match(/ActionButton variant="quiet" onClick=\{report\.reload\}[^>]*>\s*重新检测\s*<\/ActionButton>/g) ?? [];
@@ -311,10 +311,7 @@ test("KCT migration panel always queries migration status and surfaces reappeare
 
 test("PluginSettingsPanel binds mountSettings to version, updatedAt, and capabilities", () => {
   const pluginSettings = source("src/components/PluginSettings.tsx");
-  const panelBlock = pluginSettings.slice(
-    pluginSettings.indexOf("function PluginSettingsPanel("),
-    pluginSettings.indexOf("function resolveKctMigrationView("),
-  );
+  const panelBlock = source("src/components/PluginSettingsPanel.tsx");
   assert.ok(panelBlock.includes("version: plugin.version"));
   assert.ok(panelBlock.includes("updatedAt: plugin.updatedAt"));
   assert.ok(panelBlock.includes("capabilities: plugin.capabilities"));

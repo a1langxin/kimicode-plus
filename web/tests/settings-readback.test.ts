@@ -1,28 +1,17 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import ts from "typescript";
-function loadFunctions(path: string, names: string[], globals: Record<string, unknown>): Record<string, (...args: never[]) => unknown> {
-  const source = readFileSync(path, "utf8");
-  const parsed = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-  const found = new Set(names);
-  const body = parsed.statements
-    .filter((statement): statement is ts.FunctionDeclaration => ts.isFunctionDeclaration(statement) && found.has(statement.name?.text ?? ""))
-    .map(statement => statement.getText(parsed))
-    .join("\n");
-  assert.ok(body);
-  const { outputText } = ts.transpileModule(`${body}\nexport { ${names.join(", ")} };`, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
-  const exports: Record<string, (...args: never[]) => unknown> = {};
-  new Function("exports", ...Object.keys(globals), outputText)(exports, ...Object.values(globals));
-  return exports;
-}
+import { registerHooks } from "node:module";
+import { test } from "node:test";
 
-const { normalizePoolResponse } = loadFunctions("../plugins/agent-config-src/src/services/agents.js", ["normalizePoolResponse"], {
-  nextRowId: (prefix: string) => `${prefix}-test`,
-  NORMALIZED_POOL: Symbol("normalizedPool"),
-  readTimeoutMs: (pool: { timeoutMs?: number }) => pool.timeoutMs ?? 0,
-  timeoutSecondsText: (ms: number) => ms > 0 ? String(ms / 1000) : "",
-}) as {
+const plugin = new URL("../../../../plugins/agent-config-src/src/", import.meta.url);
+const settingsCSS = new URL("styles/settings.css", plugin);
+const cssLoader = registerHooks({
+  load(url, context, nextLoad) {
+    if (url !== settingsCSS.href) return nextLoad(url, context);
+    return { format: "module", shortCircuit: true, source: `export default ${JSON.stringify(readFileSync(settingsCSS, "utf8"))};` };
+  },
+});
+const { normalizePoolResponse } = await import(new URL("services/agents.js", plugin).href).finally(() => cssLoader.deregister()) as {
   normalizePoolResponse(raw: unknown): {
     entries: Array<{ key: string; desc: string }>;
     defaultModel: string;
@@ -31,9 +20,11 @@ const { normalizePoolResponse } = loadFunctions("../plugins/agent-config-src/src
     readbackMatched: boolean;
   };
 };
-const { resolveEffectiveDefaultModel } = loadFunctions("../plugins/agent-config-src/src/model/models.js", ["resolveEffectiveDefaultModel"], {}) as {
+const { resolveEffectiveDefaultModel } = await import(new URL("../../../../plugins/agent-config-src/src/model/models.js", import.meta.url).href) as {
   resolveEffectiveDefaultModel(entries: Array<{ key: string }>, preferred?: string): string;
 };
+assert.equal(typeof normalizePoolResponse, "function");
+assert.equal(typeof resolveEffectiveDefaultModel, "function");
 
 test("the active pool response preserves entry order, descriptions, timeout and step limits", () => {
   const snapshot = normalizePoolResponse({

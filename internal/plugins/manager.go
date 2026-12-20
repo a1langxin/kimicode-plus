@@ -7,6 +7,9 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"enhancedkimi/internal/credentials"
+	"enhancedkimi/internal/httpx"
+	"enhancedkimi/internal/redact"
 	"errors"
 	"fmt"
 	"io"
@@ -22,14 +25,11 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
-
-	"enhancedkimi/internal/credentials"
-	"enhancedkimi/internal/httpx"
-	"enhancedkimi/internal/redact"
-	"enhancedkimi/internal/storage"
 )
 
 const APIPrefix = "/enhance/v1"
+
+const safeModeBlockedMessage = "安全模式已阻止插件运行。"
 
 const (
 	StateDisabled  = "DISABLED"
@@ -250,6 +250,7 @@ type entry struct {
 	pendingUpdate    *updateTransaction
 	uninstalling     bool
 	uninstallFailed  bool
+	safeModeBlocked  bool
 }
 
 type Manager struct {
@@ -307,6 +308,8 @@ type Manager struct {
 	// outside this package (a planner thread, for instance). It is a function so
 	// the plugin host does not have to import the engine it is stopping.
 	stopPluginWork func(ctx context.Context, id string) error
+	onPluginStop   func(ctx context.Context, id string, reason StopReason) error
+	onPluginStart  func(ctx context.Context, id string)
 	onUninstall    func(ctx context.Context, id string, deleteData bool) error
 	onChange       func()
 	onUpdateCheck  func()
@@ -557,149 +560,6 @@ func (m *Manager) pluginsDir() string {
 	return filepath.Join(m.dataDir, "plugins")
 }
 
-const uninstallPendingMessage = "卸载记录未能写入，请重试卸载"
-
-func uninstallPendingDir(dir string) string {
-	if dir == "" {
-		return ""
-	}
-	return filepath.Join(filepath.Dir(dir), ".removing-"+filepath.Base(dir))
-}
-
-func (m *Manager) load() error {
-	ctx := context.Background()
-	records, err := loadRecords(ctx, m.db)
-	if err != nil {
-		return err
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, item := range records {
-		if item.tombstone {
-			if m.pluginsDir() != "" {
-				_ = os.RemoveAll(uninstallPendingDir(filepath.Join(m.pluginsDir(), item.id)))
-			}
-			continue
-		}
-		var manifest Manifest
-		if err := json.Unmarshal(item.manifest, &manifest); err != nil {
-			manifest = Manifest{ID: item.id, Name: item.name, Version: item.version}
-		}
-		grants, grantErr := ParseCapabilities(item.capabilities)
-		if grantErr != nil {
-			grants = Grants{fixed: make(map[string]bool)}
-		}
-		// The persisted record is the user's intent, not a claim that the plugin is
-		// running. `desired` is that intent and survives shutdown, while `state`
-		// records why the plugin is not running (blocked, incompatible, corrupt).
-		// Restoring from `state` alone would lose the enable decision, because a
-		// clean shutdown writes DISABLED for every plugin it stopped. Only the
-		// running/stopped pair follows `desired`: a recorded reason to stay down
-		// still wins over a desire to run.
-		state := item.state
-		if state == "" {
-			state = StateDisabled
-		}
-		if state == StateEnabled || state == StateDisabled {
-			if item.desired {
-				state = StateEnabled
-			} else {
-				state = StateDisabled
-			}
-		}
-		dir := filepath.Join(m.pluginsDir(), manifest.DataDirName())
-		uninstallFailed := false
-		// A restart left an orphan `.previous` backup only when the core crashed
-		// between the swap and the re-enable decision; a directory that exists in
-		// memory is authoritative, so the backup next to it is stale and safe to
-		// drop. A backup without its main directory means the swap itself was
-		// interrupted and the backup is the newest intact copy: rename it back.
-		if pendingDir := uninstallPendingDir(dir); pendingDir != "" {
-			if _, statErr := os.Stat(pendingDir); statErr == nil {
-				uninstallFailed = true
-				state = StateDisabled
-				item.desired = false
-				item.err = uninstallPendingMessage
-			}
-		}
-		if m.pluginsDir() != "" {
-			revision := m.nextRevisionLocked()
-			tx, txManifest, txGrants, txRecoveredState, txErr := m.recoverUpdateTransactionOnLoad(ctx, &item, dir, manifest, grants, state, revision)
-			if txErr != "" {
-				item.err = txErr
-			}
-			manifest = txManifest
-			grants = txGrants
-			state = txRecoveredState
-			m.entries[item.id] = &entry{
-				manifest: manifest, grants: grants, declared: manifest.CapabilityNames(),
-				source: item.source, dir: dir, installDigest: item.installDigest,
-				officialManifest: item.officialManifest,
-				revision:         revision,
-				pendingUpdate:    tx,
-				state:            state, errText: item.err, enabled: item.desired,
-				uninstallFailed: uninstallFailed,
-				forced:          item.desired && !m.compatible(manifest),
-				installed:       item.installedAt, updated: item.updatedAt,
-			}
-		} else {
-			m.entries[item.id] = &entry{
-				manifest: manifest, grants: grants, declared: manifest.CapabilityNames(),
-				source: item.source, dir: dir, installDigest: item.installDigest,
-				officialManifest: item.officialManifest,
-				revision:         m.nextRevisionLocked(),
-				state:            state, errText: item.err, enabled: item.desired,
-				uninstallFailed: uninstallFailed,
-				forced:          item.desired && !m.compatible(manifest),
-				installed:       item.installedAt, updated: item.updatedAt,
-			}
-		}
-		m.order = append(m.order, item.id)
-	}
-	sort.Strings(m.order)
-	// A plugin restored as ENABLED was running before the restart. Register the
-	// static commands its manifest declares right away, so onCommand:* plugins
-	// are discoverable through commands.list and adoptable without a re-enable
-	// just because the core process was restarted between activations.
-	if m.commands == nil {
-		m.commands = map[string]command{}
-	}
-	for _, item := range m.entries {
-		if item.state == StateEnabled {
-			m.registerDeclarativeCommandsLocked(item)
-		}
-	}
-	if pdir := m.pluginsDir(); pdir != "" {
-		if entries, readErr := os.ReadDir(pdir); readErr == nil {
-			const txSuffix = ".update-tx.json"
-			for _, ent := range entries {
-				name := ent.Name()
-				if strings.HasPrefix(name, ".install-stage-") || strings.HasPrefix(name, ".update-stage-") {
-					_ = os.RemoveAll(filepath.Join(pdir, name))
-					continue
-				}
-				if !strings.HasSuffix(name, txSuffix) {
-					continue
-				}
-				base := strings.TrimSuffix(name, txSuffix)
-				if base == "" {
-					continue
-				}
-				target := filepath.Join(pdir, base)
-				tx, txErr := readUpdateTx(target)
-				if txErr != nil || tx == nil || tx.Phase != "installing" {
-					continue
-				}
-				if _, exists := m.entries[tx.PluginID]; !exists {
-					_ = os.RemoveAll(target)
-					removeUpdateTx(target)
-				}
-			}
-		}
-	}
-	return nil
-}
-
 func (m *Manager) snapshot() []Plugin {
 	m.mu.Lock()
 	items := make([]entry, 0, len(m.order))
@@ -939,6 +799,12 @@ func (m *Manager) Token(id string) (string, error) {
 	if m.safe() {
 		return "", apiError(http.StatusConflict, "SAFE_MODE", "安全模式已阻止插件运行")
 	}
+	if item.uninstalling {
+		return "", apiError(http.StatusConflict, "PLUGIN_UNINSTALL_IN_PROGRESS", "插件正在卸载，无法获取令牌")
+	}
+	if item.uninstallFailed {
+		return "", apiError(http.StatusConflict, "PLUGIN_UNINSTALL_FAILED", "插件文件已移除但卸载记录未落盘，请重试卸载")
+	}
 	if item.state != StateEnabled {
 		return "", apiError(http.StatusConflict, "PLUGIN_DISABLED", "插件未启用")
 	}
@@ -1033,6 +899,10 @@ func (m *Manager) enable(ctx context.Context, id string, force bool) (Plugin, er
 		m.mu.Unlock()
 		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_UNINSTALL_FAILED", "插件文件已移除但卸载记录未落盘，请重试卸载")
 	}
+	if item.pendingUpdate.blocksEnable() {
+		m.mu.Unlock()
+		return Plugin{}, apiError(http.StatusConflict, "PLUGIN_INSTALL_RECOVERY_PENDING", "插件仍在等待回滚，请重启完成恢复后再启用")
+	}
 	if item.state == StateEnabled && !m.safe() {
 		snapshot, host := *item, m.host
 		m.mu.Unlock()
@@ -1083,6 +953,7 @@ func (m *Manager) enable(ctx context.Context, id string, force bool) (Plugin, er
 	item.forced = force && !m.compatible(manifest)
 	item.updated = now
 	item.revision = m.nextRevisionLocked()
+	item.safeModeBlocked = false
 	token, tokenErr := m.issueTokenLocked(id)
 	if tokenErr == nil {
 		m.registerDeclarativeCommandsLocked(item)
@@ -1106,6 +977,7 @@ func (m *Manager) enable(ctx context.Context, id string, force bool) (Plugin, er
 	_ = recordActivity(ctx, m.db, id, ActivityEnable, "插件已启用", now)
 	plugin := m.present(snapshot, host)
 	plugin.Token = token
+	m.notifyPluginStart(ctx, id, snapshot.revision)
 	m.notifyChange()
 	return plugin, nil
 }
@@ -1146,358 +1018,6 @@ func (m *Manager) Get2(id string) Plugin {
 	return plugin
 }
 
-func (m *Manager) fail(ctx context.Context, id, state, message, kind string, now time.Time) {
-	m.mu.Lock()
-	item := m.entries[id]
-	if item != nil {
-		item.state = state
-		item.enabled = false
-		item.errText = message
-		item.updated = now
-	}
-	delete(m.tokens, id)
-	m.mu.Unlock()
-	// A fault is a stop like any other: the token is gone, so everything the
-	// running instance owned has to go with it. Leaving a view, a command, an
-	// official subscription or a planner thread behind would keep working under
-	// an identity the core already revoked — and the faulted plugin can never
-	// come back to release them, because it is not running.
-	m.releaseViews(id)
-	m.releaseCommands(id)
-	if err := m.releaseSessionWatches(ctx, id); err != nil {
-		_ = recordActivity(ctx, m.db, id, kind, "插件已停止，但会话订阅未能全部释放："+err.Error(), now)
-	}
-	if err := m.releaseLeases(ctx, id); err != nil {
-		_ = recordActivity(ctx, m.db, id, kind, "插件已停止，但存储租约未能全部释放："+err.Error(), now)
-	}
-	if err := m.stopWork(ctx, id); err != nil {
-		_ = recordActivity(ctx, m.db, id, kind, "插件已停止，但后台任务未能全部结束："+err.Error(), now)
-	}
-	m.purgeStagedAndRecord(ctx, id, kind, "插件已停止，但暂存附件未能清理：", now)
-	// Cleanup runs before the record is written, and a cleanup error is only ever
-	// an activity row: the faulted state and its reason are what the user reads,
-	// so a failed release must not turn into a different outcome here.
-	_ = setState(ctx, m.db, id, state, false, message, now)
-	_ = recordActivity(ctx, m.db, id, kind, message, now)
-	m.notifyChange()
-}
-
-// Disable stops a plugin and revokes its renderer token in the same step, so a
-// renderer that keeps polling cannot act after the user turned it off.
-// stopWork ends the background work a plugin started elsewhere. A manager
-// built without the hook simply has nothing to stop, which keeps headless tests
-// and the CLI usable.
-func (m *Manager) stopWork(ctx context.Context, id string) error {
-	stop := m.stopPluginWork
-	if stop == nil {
-		return nil
-	}
-	return stop(ctx, id)
-}
-
-func (m *Manager) Disable(ctx context.Context, id string) error {
-	m.installMu.Lock()
-	defer m.installMu.Unlock()
-	return m.disable(ctx, id)
-}
-
-func (m *Manager) disable(ctx context.Context, id string) error {
-	return m.disableInternal(ctx, id, true)
-}
-
-func (m *Manager) disableInternal(ctx context.Context, id string, clearPending bool) error {
-	m.mu.Lock()
-	item, ok := m.entries[id]
-	if !ok {
-		m.mu.Unlock()
-		// Reaching here while the page is open means the plugin was uninstalled
-		// between the click and this call. The plain not-found code would tell the
-		// user they never had it, so the message names the real situation while
-		// keeping the status a client already handles.
-		return apiError(http.StatusNotFound, "PLUGIN_NOT_FOUND", "插件已不存在，可能已被卸载")
-	}
-	item.state = StateDisabled
-	item.enabled = false
-	item.forced = false
-	if !item.uninstallFailed {
-		item.errText = ""
-	}
-	errText := item.errText
-	item.updated = m.now()
-	dir := item.dir
-	delete(m.tokens, id)
-	m.mu.Unlock()
-	// Views, commands, session subscriptions, staged files and background work
-	// belong to the running instance, not to the install, so they are dropped
-	// with the token. A disabled plugin must not leave a view alive, a command
-	// another plugin can still call, an official event stream held open, or
-	// dropped bytes waiting for a TTL sweep that will never run again.
-	m.releaseViews(id)
-	m.releaseCommands(id)
-	if err := m.releaseSessionWatches(ctx, id); err != nil {
-		_ = recordActivity(ctx, m.db, id, ActivityDisable, "插件已停用，但会话订阅未能全部释放："+err.Error(), m.now())
-	}
-	if err := m.releaseLeases(ctx, id); err != nil {
-		_ = recordActivity(ctx, m.db, id, ActivityDisable, "插件已停用，但存储租约未能全部释放："+err.Error(), m.now())
-	}
-	// Work the plugin started elsewhere (a planner thread still streaming or
-	// waiting for approval) ends with it. The hook runs after the token is gone,
-	// so a concurrent call cannot restart what is being stopped.
-	if err := m.stopWork(ctx, id); err != nil {
-		_ = recordActivity(ctx, m.db, id, ActivityDisable, "插件已停止，但后台任务未能全部结束："+err.Error(), m.now())
-	}
-	m.purgeStagedAndRecord(ctx, id, ActivityDisable, "插件已停用，但暂存附件未能清理：", m.now())
-	if err := setState(ctx, m.db, id, StateDisabled, false, errText, m.now()); err != nil {
-		return apiError(http.StatusInternalServerError, "PLUGIN_STATE_UNAVAILABLE", "无法保存插件状态")
-	}
-	// Only drop pendingUpdate and its `.previous` backup after SQLite durably
-	// recorded desired=false; otherwise a failed write or crash would restart
-	// with desired=true and no rollback backup left on disk.
-	if clearPending {
-		m.mu.Lock()
-		if cur := m.entries[id]; cur == item {
-			cur.pendingUpdate = nil
-		}
-		m.mu.Unlock()
-		m.clearPendingUpdateFiles(id, dir)
-	}
-	_ = recordActivity(ctx, m.db, id, ActivityDisable, "插件已停用", m.now())
-	m.notifyChange()
-	return nil
-}
-
-// Uninstall removes the files, the private storage and the token, and leaves a
-// tombstone so the bundled copy is not released again. The tombstone is what
-// makes "uninstall" a decision rather than a temporary deletion.
-func (m *Manager) Uninstall(ctx context.Context, id string) error {
-	return m.UninstallWithOptions(ctx, id, false)
-}
-
-// UninstallWithOptions removes the files, the private storage and the token,
-// and leaves a tombstone so the bundled copy is not released again. The
-// tombstone is what makes "uninstall" a decision rather than a temporary
-// deletion.
-//
-// The whole lifecycle is serialized under installMu, the same lock Install and
-// Update hold, so a concurrent install or update of the same ID cannot interleave
-// with the removal.
-func (m *Manager) UninstallWithOptions(ctx context.Context, id string, deleteData bool) error {
-	m.installMu.Lock()
-	defer m.installMu.Unlock()
-	if _, err := m.StopDevWatch(id); err != nil {
-		var pluginErr *Error
-		if !errors.As(err, &pluginErr) || pluginErr.Code != "PLUGIN_DEV_WATCH_INACTIVE" {
-			_ = recordActivity(ctx, m.db, id, ActivityError, "插件卸载时开发监听未能停止："+redact.Text(err.Error()), m.now())
-		}
-	}
-	m.mu.Lock()
-	item, ok := m.entries[id]
-	if !ok {
-		m.mu.Unlock()
-		return apiError(http.StatusNotFound, "PLUGIN_NOT_FOUND", "插件未安装")
-	}
-	dir := item.dir
-	now := m.now()
-	name, version, source := item.manifest.Name, item.manifest.Version, item.source
-	snapshot := *item
-	onUninstall := m.onUninstall
-	// Stop first, remove second. A file or row failure below leaves the plugin
-	// installed but stopped, never running with a token that outlives the
-	// uninstall decision the user just made.
-	item.state = StateDisabled
-	item.enabled = false
-	item.forced = false
-	if !item.uninstallFailed {
-		item.errText = ""
-	}
-	item.uninstalling = true
-	item.updated = now
-	delete(m.tokens, id)
-	m.mu.Unlock()
-	defer func() {
-		m.mu.Lock()
-		if cur := m.entries[id]; cur == item {
-			cur.uninstalling = false
-		}
-		m.mu.Unlock()
-	}()
-	m.releaseViews(id)
-	m.releaseCommands(id)
-	if err := m.releaseSessionWatches(ctx, id); err != nil {
-		_ = recordActivity(ctx, m.db, id, ActivityDisable, "卸载前已停止插件，但会话订阅未能全部释放："+err.Error(), now)
-	}
-	if err := m.releaseLeases(ctx, id); err != nil {
-		_ = recordActivity(ctx, m.db, id, ActivityDisable, "卸载前已停止插件，但存储租约未能全部释放："+err.Error(), now)
-	}
-	if err := m.stopWork(ctx, id); err != nil {
-		_ = recordActivity(ctx, m.db, id, ActivityDisable, "卸载前已停止插件，但后台任务未能全部结束："+err.Error(), now)
-	}
-	// Staged bytes are part of the running instance: nothing can release a batch
-	// once the plugin is gone, and the TTL sweep only runs when the plugin stages
-	// again, so removal has to clear the root here.
-	stagedErr := m.purgeStaged(id)
-	if err := setState(ctx, m.db, id, StateDisabled, false, "", now); err != nil {
-		return apiError(http.StatusInternalServerError, "PLUGIN_STATE_UNAVAILABLE", "无法保存插件状态，插件仍保持停用")
-	}
-	m.mu.Lock()
-	if cur := m.entries[id]; cur == item {
-		cur.pendingUpdate = nil
-	}
-	m.mu.Unlock()
-	m.clearPendingUpdateFiles(id, dir)
-	_ = recordActivity(ctx, m.db, id, ActivityDisable, "卸载前已停用插件并撤销令牌", now)
-
-	// Serialize all durable cleanup (external hook, vault, storage clear and
-	// tombstone commit) against in-flight storage/credential writes. Because the
-	// token was already revoked above, any write that acquires dataMu after this
-	// exclusive lock releases will observe the revoked token and abort without
-	// resurrecting data.
-	m.dataMu.Lock()
-	dataLocked := true
-	unlockData := func() {
-		if dataLocked {
-			dataLocked = false
-			m.dataMu.Unlock()
-		}
-	}
-	defer unlockData()
-
-	if onUninstall != nil {
-		if err := onUninstall(ctx, id, deleteData); err != nil {
-			_ = recordActivity(ctx, m.db, id, ActivityUninstall, "卸载时外部数据清理未完全成功："+err.Error(), now)
-			if deleteData {
-				const hookErrMsg = "卸载时外部数据清理失败，请重试卸载"
-				m.mu.Lock()
-				if cur := m.entries[id]; cur != nil {
-					cur.state = StateDisabled
-					cur.enabled = false
-					cur.errText = hookErrMsg
-				}
-				delete(m.tokens, id)
-				m.mu.Unlock()
-				unlockData()
-				m.notifyChange()
-				return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", hookErrMsg)
-			}
-		}
-	}
-
-	// The vault has to go before the files and the record do: once the tombstone
-	// stands, the namespace prefix this install used is the only address its
-	// credentials ever had, and a locked vault must stop the uninstall here so
-	// the user can unlock and retry with everything still in place.
-	if deleteData {
-		if err := m.clearPluginCredentials(ctx, snapshot); err != nil {
-			if errors.Is(err, credentials.ErrLocked) {
-				_ = recordActivity(ctx, m.db, id, ActivityUninstall, "凭据库已锁定，插件凭据未能清理", now)
-				return apiError(http.StatusLocked, "PLUGIN_CREDENTIAL_LOCKED", "凭据库已锁定，请先解锁凭据库后重试卸载以清理插件凭据")
-			}
-			_ = recordActivity(ctx, m.db, id, ActivityUninstall, "插件凭据未能清理："+err.Error(), now)
-			return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", "无法清理插件凭据，请重试卸载")
-		}
-	}
-	var blobPendingDir string
-	blobCommitted := false
-	defer func() {
-		if !blobCommitted && blobPendingDir != "" {
-			_ = m.restorePluginBlobDirRemoval(source, id, blobPendingDir)
-		}
-	}()
-	if deleteData {
-		var blobStageErr error
-		blobPendingDir, blobStageErr = m.stagePluginBlobDirRemoval(source, id)
-		if blobStageErr != nil {
-			_ = recordActivity(ctx, m.db, id, ActivityUninstall, "插件文件存储未能暂存清理："+blobStageErr.Error(), now)
-			return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", "无法清理插件文件存储，请重试卸载")
-		}
-	}
-	pendingDir := uninstallPendingDir(dir)
-	if dir != "" {
-		if _, statErr := os.Stat(dir); statErr == nil {
-			if err := os.RemoveAll(pendingDir); err != nil {
-				return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", "无法清理插件卸载暂存目录，插件仍保持停用")
-			}
-			if err := os.Rename(dir, pendingDir); err != nil {
-				return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", "无法删除插件文件，插件仍保持停用")
-			}
-		} else if !os.IsNotExist(statErr) {
-			return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", "无法检查插件文件，插件仍保持停用")
-		}
-	}
-	if stagedErr != nil {
-		_ = recordActivity(ctx, m.db, id, ActivityUninstall, "插件已卸载，但暂存附件未能清理："+stagedErr.Error(), now)
-	}
-	// One transaction owns the durable half of the uninstall: the record becomes
-	// the tombstone and the private storage is dropped with it, or neither
-	// happens. Staging the plugin directory into `.removing-<id>` before the
-	// commit both verifies filesystem movability and leaves a durable marker if
-	// the database write fails, so a restart keeps the pending-uninstall state
-	// instead of re-releasing the bundled copy.
-	persistErr := storage.Transaction(ctx, m.db, func(tx *sql.Tx) error {
-		if err := deleteRecordTx(ctx, tx, id); err != nil {
-			return err
-		}
-		if deleteData {
-			if err := storageClearTx(ctx, tx, pluginStorageScope(source, id)); err != nil {
-				return err
-			}
-		}
-		return saveRecord(ctx, tx, record{
-			id: id, name: name, version: version,
-			manifest: mustJSON(map[string]any{"id": id, "name": name, "version": version}), capabilities: []string{}, source: source,
-			state: StateUninstall, tombstone: true, installedAt: now, updatedAt: now,
-		})
-	})
-	if persistErr != nil {
-		if blobPendingDir != "" {
-			_ = m.restorePluginBlobDirRemoval(source, id, blobPendingDir)
-			blobPendingDir = ""
-		}
-		if pendingDir != "" {
-			if _, statErr := os.Stat(pendingDir); os.IsNotExist(statErr) {
-				_ = os.MkdirAll(pendingDir, 0o700)
-			}
-		}
-		m.mu.Lock()
-		if entry := m.entries[id]; entry != nil {
-			entry.state = StateDisabled
-			entry.enabled = false
-			entry.uninstallFailed = true
-			entry.errText = uninstallPendingMessage
-		}
-		delete(m.tokens, id)
-		m.mu.Unlock()
-		unlockData()
-		m.notifyChange()
-		_ = recordActivity(ctx, m.db, id, ActivityUninstall, "插件文件已移除，但卸载记录未能写入："+persistErr.Error(), now)
-		return apiError(http.StatusInternalServerError, "PLUGIN_UNINSTALL_FAILED", uninstallPendingMessage)
-	}
-	blobCommitted = true
-	m.mu.Lock()
-	delete(m.entries, id)
-	delete(m.tokens, id)
-	m.order = removeString(m.order, id)
-	m.mu.Unlock()
-	if pendingDir != "" {
-		if err := os.RemoveAll(pendingDir); err != nil {
-			_ = recordActivity(ctx, m.db, id, ActivityUninstall, "插件已卸载，但卸载暂存目录未能清理："+err.Error(), now)
-		}
-	}
-	if blobPendingDir != "" {
-		if err := m.finishPluginBlobDirRemoval(blobPendingDir); err != nil {
-			_ = recordActivity(ctx, m.db, id, ActivityUninstall, "插件已卸载，但文件存储暂存目录未能清理："+err.Error(), now)
-		}
-	}
-	unlockData()
-	_ = recordActivity(ctx, m.db, id, ActivityUninstall, "插件已卸载；卸载后不会自动恢复预装副本", now)
-	m.notifyChange()
-	return nil
-}
-
-// ensureActiveWrite re-checks under m.mu that the install and runtime token
-// observed at action entry are still active. Callers hold m.dataMu.RLock so
-// this check and the subsequent durable write cannot interleave with
-// UninstallWithOptions's cleanup transaction.
 func (m *Manager) ensureActiveWrite(id, token, source, installDigest string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1541,91 +1061,6 @@ func removeString(list []string, value string) []string {
 	return out
 }
 
-// EnforceSafeMode stops every plugin when safe mode is on. It is reversible: the
-// installs stay, only the running state and tokens are dropped.
-func (m *Manager) EnforceSafeMode() {
-	if !m.safe() {
-		return
-	}
-	ctx := context.Background()
-	m.mu.Lock()
-	changed := []string{}
-	for id, item := range m.entries {
-		if item.state == StateEnabled {
-			item.state = StateBlocked
-			item.errText = "安全模式已阻止插件运行。"
-			item.enabled = false
-			item.updated = m.now()
-			changed = append(changed, id)
-		}
-		delete(m.tokens, id)
-	}
-	owners := map[string]bool{}
-	for id := range m.views {
-		owners[id] = true
-	}
-	for _, entry := range m.commands {
-		owners[entry.OwnerID] = true
-	}
-	for id := range m.sessionWatches {
-		owners[id] = true
-	}
-	for id := range m.sessionAgentWatches {
-		owners[id] = true
-	}
-	for id := range m.taskWatches {
-		owners[id] = true
-	}
-	for id := range m.sessionWatchGens {
-		owners[id] = true
-	}
-	for id := range m.sessionAgentWatchGens {
-		owners[id] = true
-	}
-	for id := range m.taskWatchGens {
-		owners[id] = true
-	}
-	// Staged bytes are not tracked per instance: a plugin that only ever staged
-	// files holds no view, command or subscription to be found above, and every
-	// installed plugin has to lose them when safe mode stops it.
-	staged := make([]string, 0, len(m.entries))
-	for id := range m.entries {
-		staged = append(staged, id)
-	}
-	m.mu.Unlock()
-	for id := range owners {
-		m.releaseViews(id)
-		m.releaseCommands(id)
-		if err := m.releaseSessionWatches(ctx, id); err != nil {
-			_ = recordActivity(ctx, m.db, id, ActivitySafeMode, "安全模式已停止插件，但会话订阅未能全部释放："+err.Error(), m.now())
-		}
-	}
-	if err := m.releaseAllLeases(ctx); err != nil {
-		for _, id := range changed {
-			_ = recordActivity(ctx, m.db, id, ActivitySafeMode, "安全模式已停止插件，但存储租约未能全部释放："+err.Error(), m.now())
-		}
-	}
-	// Only the plugins safe mode actually stopped lose their background work.
-	// Work another plugin started is not this transition's to end, and a plugin
-	// that was already disabled has nothing running. The planner marks its
-	// threads stopped and keeps their history, so this is a stop, not a delete.
-	for _, id := range changed {
-		if err := m.stopWork(ctx, id); err != nil {
-			_ = recordActivity(ctx, m.db, id, ActivitySafeMode, "安全模式已停止插件，但后台任务未能全部结束："+err.Error(), m.now())
-		}
-	}
-	for _, id := range staged {
-		m.purgeStagedAndRecord(ctx, id, ActivitySafeMode, "安全模式已停止插件，但暂存附件未能清理：", m.now())
-	}
-	for _, id := range changed {
-		_ = setState(ctx, m.db, id, StateBlocked, false, "安全模式已阻止插件运行。", m.now())
-		_ = recordActivity(ctx, m.db, id, ActivitySafeMode, "安全模式已阻止插件运行。", m.now())
-	}
-	if len(changed) > 0 {
-		m.notifyChange()
-	}
-}
-
 // Close drops every token and stops the host. A call after Close is refused so a
 // shut-down App cannot be driven through a stale reference.
 func (m *Manager) Close() error {
@@ -1651,6 +1086,7 @@ func (m *Manager) Close() error {
 	for id, item := range m.entries {
 		if item.state == StateEnabled {
 			item.state = StateDisabled
+			item.safeModeBlocked = false
 			wasEnabled = append(wasEnabled, id)
 		}
 		stopped = append(stopped, record{
@@ -1670,36 +1106,14 @@ func (m *Manager) Close() error {
 	// Session subscriptions are collected before the map is cleared: shutdown
 	// must not leave an official event stream open to a plugin that no longer
 	// exists in this process.
-	watcherSet := make(map[string]bool, len(m.sessionWatches)+len(m.sessionAgentWatches)+len(m.taskWatches)+len(m.sessionWatchGens)+len(m.sessionAgentWatchGens)+len(m.taskWatchGens))
-	for id := range m.sessionWatches {
-		watcherSet[id] = true
-	}
-	for id := range m.sessionAgentWatches {
-		watcherSet[id] = true
-	}
-	for id := range m.taskWatches {
-		watcherSet[id] = true
-	}
-	for id := range m.sessionWatchGens {
-		watcherSet[id] = true
-	}
-	for id := range m.sessionAgentWatchGens {
-		watcherSet[id] = true
-	}
-	for id := range m.taskWatchGens {
-		watcherSet[id] = true
-	}
-	watchers := make([]string, 0, len(watcherSet))
-	for id := range watcherSet {
-		watchers = append(watchers, id)
-	}
+	watchers := m.watcherOwnersLocked()
 	m.mu.Unlock()
 	// Stop dev watches after releasing m.mu so StartDevWatch (which holds
 	// devWatchMu without acquiring m.mu) can never deadlock against Close.
 	m.stopAllDevWatches()
 	ctx := context.Background()
 	var failures []string
-	for _, id := range watchers {
+	for id := range watchers {
 		if err := m.releaseSessionWatches(ctx, id); err != nil {
 			failures = append(failures, id+": "+err.Error())
 		}
@@ -1711,7 +1125,7 @@ func (m *Manager) Close() error {
 	// generator alive after the core has shut down; the threads are marked
 	// stopped and their history stays.
 	for _, id := range wasEnabled {
-		if err := m.stopWork(ctx, id); err != nil {
+		if err := m.stopWorkWithReason(ctx, id, StopReasonShutdown); err != nil {
 			failures = append(failures, id+": "+err.Error())
 		}
 	}
@@ -1854,6 +1268,7 @@ func (m *Manager) handleRuntime(w http.ResponseWriter, r *http.Request) {
 	if len(params) == 0 {
 		params = json.RawMessage("{}")
 	}
+	beginInteractiveExtBridgeAction(w, action)
 	value, err := m.runAction(r.Context(), id, body.Token, action, params, nil)
 	if err != nil {
 		fail(w, err)

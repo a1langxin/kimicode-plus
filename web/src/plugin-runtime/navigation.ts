@@ -19,12 +19,11 @@ export function createNavigation(options: Pick<RuntimeOptions, "entryHost" | "si
           const key = `${id}:${definition.id}`;
           registry.set(key, definition);
           const handle = register(definition);
-          const release = () => {
+          const dispose = scope.once(() => {
             if (registry.get(key) === definition) registry.delete(key);
             handle.dispose();
-          };
-          scope.add(release);
-          return { dispose: release };
+          });
+          return { dispose };
         },
       };
     }

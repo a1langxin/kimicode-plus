@@ -71,7 +71,6 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     settingsActiveTab: null,
     settingsRelease: null,
     settingsObserver: null,
-    updateStatus: null,
     pluginUpdates: [],
     pluginUpdateBusy: false,
     pluginUpdateNote: '',
@@ -81,8 +80,6 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     updateOutside: null,
     updateKeydown: null,
     updatePillDigest: '',
-    updatePainted: null,
-    unsubscribeUpdate: null,
     officialSections: new Map(),
     officialAuthRefresh: null,
     officialPluginsTabActive: false,
@@ -182,7 +179,7 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     deactivateSettings,
     applyFeatures,
     refreshFeatures,
-    applyUpdateStatus,
+    setFeatureNoticeVersion,
     applyPluginUpdates,
     syncNativeEntries,
     removeEntry,
@@ -263,7 +260,7 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
       window.addEventListener('ekd:theme-change', onThemeChange);
       return () => window.removeEventListener('ekd:theme-change', onThemeChange);
     }
-    if (surface !== 'host') return () => {};
+    if (surface !== 'host' || options.transport === 'windows-cdp-loopback') return () => {};
 
     const root = document.documentElement;
     const systemTheme = window.matchMedia?.('(prefers-color-scheme: dark)');
@@ -394,8 +391,7 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
 
   state.unsubscribeFeatures = makeHost(() => {}).subscribe('features', value => applyFeatures(value, false));
   if (options.surface === 'host') {
-    state.unsubscribeUpdate = makeHost(() => {}).subscribe('update', applyUpdateStatus);
-    void transport.request('update.status').then(applyUpdateStatus).catch(() => {});
+    void transport.request('update.status').then(status => setFeatureNoticeVersion(status?.currentVersion)).catch(() => {});
   }
 
   let previousSession = activeSession();
@@ -465,8 +461,8 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
       storage: window.localStorage,
       seenTags: state.seenSchedulerNotifyTags,
       showWindow: () => {
-        window.kimiDesktop?.showWindow?.();
-        void transport.request('host.focusMainWindow').catch(() => {});
+        try { window.kimiDesktop?.showWindow?.(); } catch {}
+        if (options.transport !== 'windows-cdp-loopback') void transport.request('host.focusMainWindow').catch(() => {});
       },
       focusWindow: () => { window.focus(); },
       openSession: id => { openOfficial(id); },

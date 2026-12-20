@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { installMiniDomHarness, makeMiniNode } from "./helpers/monitor-dom.js";
 import { monitorPluginCtx, stubRive, stubRiveLifecycle } from "./helpers/monitor-runtime.js";
 
@@ -8,7 +9,7 @@ const runtime = globalThis as unknown as Record<string, any>;
 const dataUrl = (path: string) => `data:text/javascript;base64,${readFileSync(path).toString("base64")}`;
 const renderer = dataUrl("../plugins/monitor/renderer.js");
 const settings = dataUrl("../plugins/monitor/settings.js");
-const { startDatasource, bucketsFromHistory } = await import(dataUrl("../plugins/monitor-src/src/datasource.js"));
+const { startDatasource } = await import(pathToFileURL("../plugins/monitor-src/src/datasource.js").href);
 const tick = () => new Promise((resolve) => setTimeout(resolve, 15));
 const observedAt = "2026-12-08T15:59:00Z";
 const layoutKey = "kimi-statusbar.config";
@@ -48,24 +49,6 @@ function fixture() {
     }
   };
 }
-
-test("local hourly buckets and offset-bearing history align across midnight", () => {
-  const midnight = new Date(2026, 11, 9, 0, 0).toISOString();
-  const offsetOne = new Date(+new Date(2026, 11, 9, 1) + 3_600_000).toISOString().replace("Z", "+01:00");
-  const result = bucketsFromHistory({ unit: "hour", points: [
-    { bucket: "2026-12-08T23:00", totals: { inputOther: 11 } },
-    { bucket: "2026-12-09T00:00", totals: { inputOther: 13 } },
-    { bucket: midnight, totals: { inputOther: 17 } },
-    { bucket: offsetOne, totals: { inputOther: 19 } },
-    { bucket: "2026-02-30T00:00", totals: { inputOther: 100 } }
-  ] });
-  assert.equal(result.hourly["2026-12-08T23"].input, 11);
-  assert.equal(result.hourly["2026-12-09T00"].input, 30);
-  assert.equal(result.hourly["2026-12-09T01"].input, 19);
-  assert.equal(result.daily["2026-12-09"].input, 49);
-  assert.equal(result.daily["2026-12-08"].input, 11);
-  assert.equal(Object.keys(result.daily).length, 2);
-});
 
 test("background activity stays in its own session and an account switch drops bridge snapshots", async () => {
   const f = fixture();

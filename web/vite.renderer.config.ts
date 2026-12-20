@@ -200,36 +200,32 @@ function stripHostTypeScriptPlugin(): Plugin {
   };
 }
 
-function unwrapSingleFunctionBundlePlugin(): Plugin {
+function unwrapSingleFunctionBundlePlugin(filename: string, entryFunction: string): Plugin {
   return {
     name: "ekd-unwrap-renderer-single-function",
     generateBundle(_options, bundle) {
       for (const item of Object.values(bundle)) {
         if (item.type !== "chunk") continue;
-        const sf = ts.createSourceFile("renderer.js", item.code, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
+        const sf = ts.createSourceFile(filename, item.code, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
         const exportSpans: RemovalSpan[] = [];
-        let hasInstallFn = false;
+        let hasEntry = false;
         for (const stmt of sf.statements) {
           if (ts.isExportDeclaration(stmt) || ts.isExportAssignment(stmt)) {
             exportSpans.push({ start: stmt.getFullStart(), end: stmt.end });
           } else if (ts.isImportDeclaration(stmt)) {
-            throw new Error(`renderer.js must not contain top-level import statements: ${stmt.getText(sf)}`);
-          } else if (ts.isFunctionDeclaration(stmt) && stmt.name?.text === "installNativeRenderer") {
-            hasInstallFn = true;
+            throw new Error(`${filename} must not contain top-level import statements: ${stmt.getText(sf)}`);
+          } else if (ts.isFunctionDeclaration(stmt) && stmt.name?.text === entryFunction) {
+            hasEntry = true;
           }
         }
-        if (!hasInstallFn) {
-          throw new Error("renderer.js bundle must define top-level async function installNativeRenderer(options)");
-        }
+        if (!hasEntry) throw new Error(`${filename} must define ${entryFunction}`);
         let unwrapped = item.code;
         for (const span of exportSpans.sort((a, b) => b.start - a.start)) {
           unwrapped = unwrapped.slice(0, span.start) + unwrapped.slice(span.end);
         }
         unwrapped = `// Generated from web/src/host/ via \`npm run build:renderer\`. Do not edit directly.\n${unwrapped.trim()}\n`;
 
-        // Validate that the final output has zero top-level import/export syntax
-        // and compiles inside a single function expression body.
-        const checkSf = ts.createSourceFile("renderer.js", unwrapped, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
+        const checkSf = ts.createSourceFile(filename, unwrapped, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
         for (const stmt of checkSf.statements) {
           if (
             ts.isImportDeclaration(stmt)
@@ -237,39 +233,44 @@ function unwrapSingleFunctionBundlePlugin(): Plugin {
             || ts.isExportAssignment(stmt)
             || (ts.canHaveModifiers(stmt) && ts.getModifiers(stmt)?.some(mod => mod.kind === ts.SyntaxKind.ExportKeyword))
           ) {
-            throw new Error(`renderer.js still contains top-level ESM syntax: ${stmt.getText(checkSf)}`);
+            throw new Error(`${filename} still contains top-level ESM syntax: ${stmt.getText(checkSf)}`);
           }
         }
-        new Function("options", `${unwrapped}\nreturn installNativeRenderer;`);
+        new Function("options", `${unwrapped}\nreturn ${entryFunction};`);
         item.code = unwrapped;
       }
     },
   };
 }
 
-export default defineConfig({
-  publicDir: false,
-  esbuild: false,
-  plugins: [stripHostTypeScriptPlugin(), unwrapSingleFunctionBundlePlugin()],
-  build: {
-    copyPublicDir: false,
-    minify: false,
-    outDir: resolve(__dirname, "../internal/desktop/assets"),
-    emptyOutDir: false,
-    target: "es2022",
-    sourcemap: false,
-    rollupOptions: {
-      input: resolve(__dirname, "src/host/index.ts"),
-      preserveEntrySignatures: "exports-only",
-      treeshake: {
-        moduleSideEffects: false,
-        propertyReadSideEffects: false,
-      },
-      output: {
-        format: "es",
-        entryFileNames: "renderer.js",
-        inlineDynamicImports: true,
+export default defineConfig(({ mode }) => {
+  const providerForm = mode === "provider-form";
+  const filename = providerForm ? "provider_enhance.js" : "renderer.js";
+  const entryFunction = providerForm ? "createProviderEnhance" : "installNativeRenderer";
+  return {
+    publicDir: false,
+    esbuild: false,
+    plugins: [stripHostTypeScriptPlugin(), unwrapSingleFunctionBundlePlugin(filename, entryFunction)],
+    build: {
+      copyPublicDir: false,
+      minify: false,
+      outDir: resolve(__dirname, "../internal/desktop/assets"),
+      emptyOutDir: false,
+      target: "es2022",
+      sourcemap: false,
+      rollupOptions: {
+        input: resolve(__dirname, providerForm ? "src/host/provider-form/index.js" : "src/host/index.ts"),
+        preserveEntrySignatures: "exports-only",
+        treeshake: {
+          moduleSideEffects: false,
+          propertyReadSideEffects: false,
+        },
+        output: {
+          format: "es",
+          entryFileNames: filename,
+          inlineDynamicImports: true,
+        },
       },
     },
-  },
+  };
 });

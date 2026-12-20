@@ -124,6 +124,7 @@ export default async function run(_activate, host) {
   check(host.LIGHT_THEME_TOKENS && host.DARK_THEME_TOKENS, "host 缺少主题 tokens");
 
   document.documentElement.dataset.colorScheme = "light";
+  await checkPluginTabReselect(app);
   await checkBundledRestore(host, app);
   await checkLocalPluginUpdates(host, app);
   // Use the same defaultTheme path as plugin-host, including CSS variable precedence.

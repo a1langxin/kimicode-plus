@@ -38,12 +38,6 @@ const (
 )
 
 var (
-	hostUIRequiredFiles = []string{
-		"renderer.js",
-		"provider_enhance.js",
-		"host/enhancement.js",
-		"host/enhancement.css",
-	}
 	hostUIRepoPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 )
 
@@ -577,9 +571,10 @@ func readVerifiedHostUIRoot(activeRoot *os.Root) (map[string][]byte, error) {
 		return nil, errors.New("host-ui 资源目录无效")
 	}
 	defer filesRoot.Close()
-	files := make(map[string][]byte, len(hostUIRequiredFiles))
+	required := webassets.HostUIFiles()
+	files := make(map[string][]byte, len(required))
 	var total int64
-	for _, rel := range hostUIRequiredFiles {
+	for _, rel := range required {
 		parts := strings.Split(rel, "/")
 		cur := ""
 		for _, part := range parts[:len(parts)-1] {
@@ -1285,7 +1280,7 @@ func (m *HostUIManager) downloadArchiveWithFallback(ctx context.Context, entry H
 }
 
 func extractVerifiedHostUIZip(archive []byte, expectedDigest string) (map[string][]byte, error) {
-	return webassets.ExtractHostUIArchive(archive, hostUIRequiredFiles, expectedDigest)
+	return webassets.ExtractHostUIArchive(archive, expectedDigest)
 }
 
 func (m *HostUIManager) openSafeHostUIRootLocked(create bool) (*os.Root, error) {

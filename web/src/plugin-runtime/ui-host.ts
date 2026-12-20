@@ -119,8 +119,7 @@ export function createUIHost(options: RuntimeOptions) {
     if (!el) return;
     const childCount = el.children?.length ?? el.childNodes?.length ?? 0;
     if (childCount !== 0) return;
-    el.remove?.();
-    activeFloatingLayers.delete(el);
+    if (activeFloatingLayers.delete(el)) el.remove?.();
     if (floatingOverlayCount === 0) floatingZIndexSeq = 9500;
   }
 
@@ -138,7 +137,9 @@ export function createUIHost(options: RuntimeOptions) {
     }
     if (!layer) return null;
     ensureDocumentKitStyles(layer.ownerDocument ?? resolveDoc());
-    activeFloatingLayers.add(layer);
+    if (layer.getAttribute?.("data-ekdp-managed") === "true" && layer.getAttribute?.("data-ekdp-floating-layer") === "true") {
+      activeFloatingLayers.add(layer);
+    }
     return layer;
   }
 

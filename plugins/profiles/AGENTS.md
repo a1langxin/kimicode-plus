@@ -1,6 +1,6 @@
 # 项目配置方案维护交接
 
-`kimicode-plus.profiles` 1.0.3 是按需签名安装的官方插件，支持独立热更新。最低核心版本为 `0.2.15`，使用 API v2 的 inline 模式。`profiles-panel` 贡献点打开右侧面板，目录命中提示通过 `ui:floating` 挂载。
+`kimicode-plus.profiles` 1.0.4 是按需签名安装的官方插件，支持独立热更新。最低核心版本为 `0.2.15`，使用 API v2 的 inline 模式。`profiles-panel` 贡献点打开右侧面板，目录命中提示通过 `ui:floating` 挂载。
 
 ## 源码和契约
 
@@ -14,6 +14,8 @@
 | [`entry/renderer.js`](../profiles-src/src/entry/renderer.js) | 安装生命周期、快捷命令、活动会话及套用事务协调。 |
 
 套用固定预览版本，以 `expectedDefaultModel` 或 `revision` 提交 `config.save`、`agents.pool.set` 和 `agents.rules.set`。一个域遇到冲突会停止后续写入，界面仍展示已经读回确认的结果。撤销同样核对套用后记录的版本。超时用 `timeoutMs` 比较、读回和写入，支持小数秒以及明确清除。
+
+模型池套用和撤销只修改成员及运行参数，固定档位沿用原模型设置。方案引用旧 `@kp1` 编号时提示重选原模型；当前池或计划加入的模型仍需迁移时，提示打开「子代理与权限」备份并迁移，再重新预览。验证用 `plugin-profiles-effort.test.ts`（生成包）和 `TestAgentsPoolProfile*`（隔离配置读写）。
 
 本目录和 `profiles-src/` 归本插件维护。目录登记及当前与历史内容摘要按[插件改版同步](../AGENTS.md#插件改版的五项同步)交接给核心所有者。`AGENTS.md` 和 `RELEASE_NOTES.md` 由打包器排除。
 

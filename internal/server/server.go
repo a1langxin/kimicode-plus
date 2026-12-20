@@ -37,7 +37,7 @@ import (
 	bundledPlugins "enhancedkimi/plugins"
 )
 
-var Version = "0.2.28"
+var Version = "0.2.32"
 
 type Module struct {
 	ID      string `json:"id"`
@@ -371,6 +371,7 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 				nativeService.UsePublicModelCatalog(catalog)
 			}
 			nativeService.Register(mux)
+			attachExtBridge(nativeService, native)
 			app.native = nativeService
 			nativeRef.Store(nativeService)
 			if app.pluginManager != nil {
@@ -426,29 +427,7 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 				}
 			}
 			if app.pluginManager != nil {
-				app.pluginManager.UseStopPluginWork(func(ctx context.Context, id string) error {
-					var errs []error
-					if app.planner != nil {
-						if _, stopErr := app.planner.StopPluginThreads(ctx, id); stopErr != nil {
-							errs = append(errs, stopErr)
-						}
-					}
-					if app.scheduler != nil {
-						if stopErr := app.scheduler.StopPlugin(ctx, id); stopErr != nil {
-							errs = append(errs, stopErr)
-						}
-					}
-					return errors.Join(errs...)
-				})
-				app.pluginManager.UseOnUninstall(func(ctx context.Context, id string, deleteData bool) error {
-					if app.scheduler == nil {
-						return nil
-					}
-					if deleteData {
-						return app.scheduler.DeletePluginData(ctx, id)
-					}
-					return app.scheduler.StopPlugin(ctx, id)
-				})
+				wirePluginLifecycle(app)
 			}
 			app.modules = append(app.modules, Module{"native-host", "READY", "官方会话适配与版本化 RPC 动作层"})
 		}
@@ -472,9 +451,6 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 		}
 		httpx.JSON(w, 200, payload)
 	})
-	if native.EnableAutoUpdateCheck && app.updater != nil {
-		app.updater.StartAutoCheck()
-	}
 	if native.EnableAutoUpdateCheck && app.pluginManager != nil {
 		app.pluginManager.StartAutoUpdateCheck()
 	}
@@ -488,6 +464,7 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 	})
 	mux.HandleFunc("PUT /enhance/v1/settings", func(w http.ResponseWriter, r *http.Request) {
 		var update config.Update
+		wasSafe := cfg.Safe()
 		if !httpx.Decode(w, r, &update) {
 			return
 		}
@@ -526,9 +503,7 @@ func NewWithNative(db *sql.DB, guard *security.Guard, forceSafe bool, gatewayTok
 				log.Printf("safe mode enabled while dispatches were still running")
 			}
 		}
-		if cfg.Safe() && app.pluginSafe != nil {
-			app.pluginSafe()
-		}
+		applySafeModeTransition(app, cfg, wasSafe, r)
 		v, e := cfg.Get()
 		if e != nil {
 			httpx.Fail(w, 500, "STORAGE_ERROR", "设置已保存，但暂时无法读回")
@@ -683,21 +658,6 @@ func registerUpdateRoutes(mux *http.ServeMux, manager *updater.Manager) {
 			return
 		}
 		httpx.JSON(w, http.StatusAccepted, status)
-	})
-	mux.HandleFunc("POST /enhance/v1/update/auto-check", func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Enabled *bool `json:"enabled"`
-		}
-		if !httpx.Decode(w, r, &body) || body.Enabled == nil {
-			httpx.Fail(w, http.StatusBadRequest, "INVALID_INPUT", "缺少 enabled 开关参数")
-			return
-		}
-		status, err := manager.SetAutoCheck(*body.Enabled)
-		if err != nil {
-			httpx.Fail(w, http.StatusInternalServerError, "UPDATE_PREFS_FAILED", err.Error())
-			return
-		}
-		httpx.JSON(w, http.StatusOK, status)
 	})
 }
 

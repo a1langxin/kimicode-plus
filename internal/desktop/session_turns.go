@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 )
 
 // Update a main-session snapshot under mu. The caller publishes the resulting
@@ -13,7 +14,9 @@ import (
 func (s *NativeService) updateSessionLocked(cache *cachedSession, frame *NativeFrame, aid string, version int64) {
 	switch frame.Type {
 	case "turns":
-		cache.turns = s.filterRemovedTurnsLocked(frame.SessionID, frame.Turns)
+		turns := s.filterRemovedTurnsLocked(frame.SessionID, frame.Turns)
+		cache.turns = s.keepEarlierOpenTurns(frame.SessionID, cache.turns, compactCachedTurns(turns))
+		cache.trimLiveTurns()
 		cache.turnsKnown = true
 		cache.turnsRevision++
 		cache.turnsError = ""
@@ -41,7 +44,11 @@ func (s *NativeService) updateSessionLocked(cache *cachedSession, frame *NativeF
 	case "turns.removed":
 		cache.removeTurns(frame.TurnIDs, version)
 	case "item.started", "item.ended", "item.updated", "item.delta", "item.removed", "reasoning.delta", "thinking.delta":
-		cache.updateTurnItems(frame)
+		var text *strings.Builder
+		if stream := s.streams[frame.SessionID]; stream != nil {
+			text = &stream.text
+		}
+		cache.updateTurnItems(frame, text)
 	case "interaction":
 		interaction := frame.NativeInteraction
 		if interaction.ID == "" || cache.interactions[interaction.ID].Status == "ended" {
@@ -85,10 +92,10 @@ func (s *NativeService) updateSessionLocked(cache *cachedSession, frame *NativeF
 	case "todo":
 		cache.todos = slices.Clone(frame.TodoItems)
 	case "notice":
-		notices := append(slices.Clone(cache.notices), frame.AsNotice())
-		if len(notices) > 20 {
-			notices = notices[len(notices)-20:]
-		}
+		previous := cache.notices[max(0, len(cache.notices)-19):]
+		notices := make([]NativeNotice, len(previous)+1)
+		copy(notices, previous)
+		notices[len(previous)] = frame.AsNotice()
 		cache.notices = notices
 	case "goal":
 		cache.goal = frame.Goal
@@ -133,10 +140,14 @@ func (cache *cachedSession) applyTurnBoundary(frame *NativeFrame, aid string) {
 		if updated.Error == nil {
 			updated.Error = previous.Error
 		}
+		compactCachedTurn(&updated)
 		cache.turns[index] = updated
 	} else {
-		cache.turns = append(cache.turns, frame.Turn)
+		updated := frame.Turn
+		compactCachedTurn(&updated)
+		cache.turns = append(cache.turns, updated)
 	}
+	cache.trimLiveTurns()
 	if cache.turns[len(cache.turns)-1].TurnID != frame.Turn.TurnID {
 		return
 	}
@@ -204,7 +215,7 @@ func (cache *cachedSession) removeTurns(ids []string, version int64) {
 	}
 }
 
-func (cache *cachedSession) updateTurnItems(frame *NativeFrame) {
+func (cache *cachedSession) updateTurnItems(frame *NativeFrame, buffer *strings.Builder) {
 	itemID := frame.ItemID
 	if itemID == "" {
 		itemID = frame.Item.ItemID
@@ -228,12 +239,18 @@ func (cache *cachedSession) updateTurnItems(frame *NativeFrame) {
 				break
 			}
 		}
+		terminal := terminalTurn(previous)
 		switch frame.Type {
 		case "item.started", "item.ended":
+			item := frame.Item
+			if frame.Type == "item.ended" && !terminalItem(item) {
+				item.Status = "ended"
+			}
+			compactCachedItem(&item, terminal)
 			if index < 0 {
-				items = append(items, frame.Item)
+				items = append(items, item)
 			} else {
-				items[index] = frame.Item
+				items[index] = item
 			}
 		case "item.removed":
 			if index >= 0 {
@@ -242,10 +259,15 @@ func (cache *cachedSession) updateTurnItems(frame *NativeFrame) {
 		case "item.updated":
 			if index >= 0 {
 				items[index] = patchedTurnItem(items[index], frame.Set)
+				compactCachedItem(&items[index], terminal)
 			}
 		case "item.delta", "reasoning.delta", "thinking.delta":
 			if index >= 0 {
-				items[index].appendDelta(frame.deltaField(), frame.Delta)
+				field := frame.deltaField()
+				item := &items[index]
+				if field != "input_text" || item.Type != "tool_call" || !(terminal || terminalItem(*item)) {
+					item.appendDelta(field, frame.Delta, buffer)
+				}
 			}
 		}
 		cache.turns[ti].Items = items

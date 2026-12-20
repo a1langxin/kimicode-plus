@@ -34,7 +34,7 @@ export function createHost({ fixed = false } = {}) {
   let revision = 1;
   const host = {
     remote, items, calls: [], modelsCalls: [], commands: new Map(), settingsOpened: [],
-    failSet: null, readbackNext: false, holdGet: null,
+    failSet: null, readbackNext: false, holdGet: null, nextWriteWarning: null,
     async request(action, payload) {
       const input = structuredClone(payload);
       host.calls.push({ action, payload: input });
@@ -81,6 +81,8 @@ export function createHost({ fixed = false } = {}) {
       host.remote = next;
       const response = structuredClone(next);
       if (input.migrateLegacy) Object.assign(response, { migrationBackup: "fixture.bak", legacyRetained: 1 });
+      Object.assign(response, host.nextWriteWarning);
+      host.nextWriteWarning = null;
       if (host.readbackNext) {
         host.readbackNext = false;
         response.readbackMatched = false;

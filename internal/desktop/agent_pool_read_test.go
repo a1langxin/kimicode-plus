@@ -53,3 +53,27 @@ func TestAgentsPoolRawAndDisplayedLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentsPoolRealKAPDeepMergeCannotDeleteViaPost(t *testing.T) {
+	store := newAgentConfigStoreState(`{
+		"secondary_model": {
+			"default_model": "prov/a",
+			"models": {"prov/a": "Alpha", "prov/b": "Beta"}
+		}
+	}`)
+	// Direct POST with null or subset must leave old keys and order intact,
+	// matching real KAP 1.5.1 configPure.ts deepMerge.
+	store.applyPatch([]byte(`{"secondary_model":null}`))
+	if _, ok := store.snapshot()["secondary_model"]; !ok {
+		t.Fatal("real KAP deepMerge must keep secondary_model on null patch")
+	}
+	store.applyPatch([]byte(`{"secondary_model":{"default_model":"prov/b","models":{"prov/b":"Beta"}}}`))
+	root, err := agentConfigRoot(store.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := decodeAgentSecondaryModel(root["secondary_model"]).entries()
+	if len(entries) != 2 || entries[0].Key != "prov/a" || entries[1].Key != "prov/b" {
+		t.Fatalf("real KAP deepMerge should preserve prov/a before prov/b, got %+v", entries)
+	}
+}

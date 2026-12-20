@@ -2,7 +2,7 @@ import { nextId } from "../model/identity.js";
 import { STEPS_MIN, STEPS_MAX } from "../model/limits.js";
 import { parseTimeout, readTimeoutMs as resolvePoolTimeoutMs, formatTimeout, timeoutRange } from "../model/timeout.js";
 import { simulateRules, validateRulePattern } from "../model/rules.js";
-import { resolveEffectiveDefaultModel } from "../../../agent-config-src/src/model/models.js";
+import { resolveEffectiveDefaultModel } from "../../../build/shared/models.js";
 import { createSvg, createSwitchButton, DECISIONS, displayBasename, el, formatDateTime, ICONS,
   observeHostTheme, SCOPES, truncateText } from "./common.js";
 import { errorText } from "../services/config.js";
@@ -13,12 +13,6 @@ export function createPanel({ ctx, state, panelRenderers, alive, notifyUI, setNo
   openInspectView, openNewEditor, openEditEditor, captureCurrentConfigToEditor, saveDraftProfile,
   deleteProfile, duplicateProfile, savePromptSetting, saveHistoryToStorage,
   executeProfileApply, retryWithLatestBaseline }) {
-  function formatModelLabel(key) {
-    if (!key) return "未设置";
-    const found = state.modelIndex.get(key);
-    return found ? `${found.displayName} (${found.key})` : key;
-  }
-
   function renderProfileChips(doc, profile) {
     const chips = [];
     if (profile.applyDefaultModel) {
@@ -938,7 +932,7 @@ export function createPanel({ ctx, state, panelRenderers, alive, notifyUI, setNo
   }
 
   const { renderInspectView } = createPreview({
-    state, renderListView, formatModelLabel, notifyUI, evaluateWorkspace,
+    state, renderListView, notifyUI, evaluateWorkspace,
     executeProfileApply, retryWithLatestBaseline, openEditEditor,
   });
 

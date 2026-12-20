@@ -14,6 +14,7 @@ import { features } from "../features";
 import { syncPluginHost } from "../plugin-runtime/host";
 import { resetAccountVault, type AccountsState, type NativeHost } from "../native";
 import "../styles/native-settings-surface.css";
+import { FEATURE_ENTRIES, focusFeaturePlugin } from "./settingsFeatureEntries";
 
 export interface ContractProbe {
   id: string;
@@ -33,10 +34,6 @@ export interface ContractReport {
   updatedAt?: string;
   probes: ContractProbe[];
 }
-
-const FEATURE_ENTRIES = [
-  { label: "增强插件", where: "插件 → KimiCode+", tab: "plugins-ekd", note: "按需安装与管理全部 21 项官方扩展、会话并排与本地插件。" },
-];
 
 /**
  * The KimiCode+ settings tab is the minimal microkernel control surface:
@@ -89,10 +86,6 @@ export function SettingsWindow({
     if (node) window.dispatchEvent(new CustomEvent("ekd:settings-slot-fallback-ready"));
   }, []);
 
-  const openPluginsCatalog = useCallback(() => {
-    void host.openSettings("plugins-ekd").catch(() => {});
-  }, [host]);
-
   return (
     <div className="ekds ekds-flat" data-ekd-settings-root="flat">
       <section className="ekds-sec" data-ekd-section="entries">
@@ -106,7 +99,7 @@ export function SettingsWindow({
               className="ekds-row ekds-row-button"
               key={entry.label}
               title={`打开${entry.where}`}
-              onClick={openPluginsCatalog}
+              onClick={() => (entry.focusPluginId ? focusFeaturePlugin(host, entry.focusPluginId) : void host.openSettings("plugins-ekd").catch(() => {}))}
             >
               <span className="ekds-row-label">
                 <strong>{entry.label}</strong>
@@ -253,7 +246,6 @@ export interface CoreUpdateStatus {
   updateAvailable: boolean;
   canApply: boolean;
   cannotApplyReason?: string;
-  autoCheck?: boolean;
   note?: string;
   error?: string;
   downloadedBytes: number;
@@ -310,13 +302,6 @@ export function checkCoreUpdate(host: Pick<NativeHost, "request">): Promise<Core
   return host.request<CoreUpdateStatus>("update.check");
 }
 
-export function setCoreAutoCheck(
-  host: Pick<NativeHost, "request">,
-  enabled: boolean,
-): Promise<CoreUpdateStatus> {
-  return host.request<CoreUpdateStatus>("update.autoCheck", { enabled });
-}
-
 export async function watchCoreUpdate(
   host: Pick<NativeHost, "request">,
   observe: (status: CoreUpdateStatus | null, reconnecting: boolean) => void,
@@ -356,7 +341,7 @@ function CoreUpdateSection({ host, fallbackVersion, onVersion, onRecovered }: {
   onRecovered: () => void;
 }) {
   const [status, setStatus] = useState<CoreUpdateStatus | null>(null);
-  const [pending, setPending] = useState<"check" | "apply" | "auto" | null>(null);
+  const [pending, setPending] = useState<"check" | "apply" | null>(null);
   const [tracking, setTracking] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
   const [error, setError] = useState("");
@@ -378,13 +363,9 @@ function CoreUpdateSection({ host, fallbackVersion, onVersion, onRecovered }: {
     return () => { active = false; };
   }, [host, receive]);
 
-  // Background auto-checks and top-bar update actions publish the same status, so
-  // the card stays in sync without polling while the user is reading it.
   useEffect(() => host.subscribe<CoreUpdateStatus>("update", next => {
     if (next && typeof next === "object" && "state" in next) {
       receive(next);
-      // A download started from the top-bar pill must make this card poll too,
-      // otherwise it would sit on "正在下载" until the user reopens the page.
       if (coreUpdateBusy(next.state)) setTracking(true);
     }
   }), [host, receive]);
@@ -449,23 +430,7 @@ function CoreUpdateSection({ host, fallbackVersion, onVersion, onRecovered }: {
     }
   }
 
-  async function toggleAutoCheck(enabled: boolean) {
-    if (pending !== null) return;
-    setPending("auto");
-    setError("");
-    try {
-      receive(await setCoreAutoCheck(host, enabled));
-    } catch (cause) {
-      setError(errorText(cause));
-      const next = await host.request<CoreUpdateStatus>("update.status").catch(() => null);
-      if (next) receive(next);
-    } finally {
-      setPending(null);
-    }
-  }
-
   const busy = pending !== null || tracking;
-  const autoCheck = status?.autoCheck !== false;
   const checked = dateText(status?.checkedAt);
   const published = dateText(status?.publishedAt, true);
   const message = pending === "check" ? "正在检查更新…" : pending === "apply" ? "正在准备下载…" : coreUpdateText(status, reconnecting);
@@ -485,18 +450,6 @@ function CoreUpdateSection({ host, fallbackVersion, onVersion, onRecovered }: {
       {status?.state === "downloading" && status.totalBytes > 0 && !reconnecting ? (
         <progress value={Math.min(status.downloadedBytes, status.totalBytes)} max={status.totalBytes} aria-label="更新下载进度" />
       ) : null}
-    </div>
-    <div className="ekds-row">
-      <span className="ekds-row-label">
-        <strong>自动检查更新</strong>
-        <small>后台定期检测 KimiCode+ 新版本；发现新版本时在主界面顶栏显示更新提示，不会自动重启客户端。</small>
-      </span>
-      <Toggle
-        label="自动检查更新"
-        checked={autoCheck}
-        disabled={pending !== null}
-        onChange={value => void toggleAutoCheck(value)}
-      />
     </div>
     {status?.updateAvailable ? <>
       <div className="ekds-row">

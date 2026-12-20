@@ -8,10 +8,9 @@ import {
   MULTI_SESSION_FEATURE_ID,
   OFFICIAL_EXTENSION_LIST,
   PLUGIN_CATEGORIES,
-  pluginSettingsCache,
-  resetPluginSettingsCache,
   resolveExtensionMeta,
 } from "../src/lib/pluginCatalog.js";
+import { pluginSettingsCache, resetPluginSettingsCache } from "../src/lib/pluginSettingsCache.js";
 import type { PluginRecord, PluginUpdateItem } from "../src/api.js";
 import {
   classifyBodyMutations,
@@ -53,26 +52,27 @@ function makePluginRecord(id: string, overrides: Partial<PluginRecord> = {}): Pl
   };
 }
 
-test("pluginCatalog: 21 extensions grouped into 5 fixed scenario categories including planner and multiSession", () => {
+test("pluginCatalog: 22 extensions grouped into 5 fixed scenario categories including planner, browser-ext and multiSession", () => {
   assert.equal(PLUGIN_CATEGORIES.length, 5);
   assert.deepEqual(
     PLUGIN_CATEGORIES.map(c => c.key),
     ["core", "workflow", "automation", "diagnostics", "appearance"],
   );
-  assert.equal(OFFICIAL_EXTENSION_LIST.length, 21);
+  assert.equal(OFFICIAL_EXTENSION_LIST.length, 22);
 
   const officialPluginIds = OFFICIAL_EXTENSION_LIST
     .filter(item => item.id !== MULTI_SESSION_FEATURE_ID)
     .map(item => item.id);
-  assert.equal(officialPluginIds.length, 20);
-  assert.ok(officialPluginIds.includes("kimicode-plus.planner"), "planner must be included in 20 official plugins");
+  assert.equal(officialPluginIds.length, 21);
+  assert.ok(officialPluginIds.includes("kimicode-plus.planner"), "planner must be included in 21 official plugins");
+  assert.ok(officialPluginIds.includes("kimicode-plus.browser-ext"), "browser-ext must be included in 21 official plugins");
 
   const updateItems: Record<string, PluginUpdateItem> = {};
   for (const id of officialPluginIds) {
     updateItems[id] = makeUpdateItem(id);
   }
 
-  // Cold start: nothing installed, multiSession off -> 0 installed, 21 available across 5 groups
+  // Cold start: nothing installed, multiSession off -> 0 installed, 22 available across 5 groups
   const cold = buildCatalogGroups({
     installedPlugins: [],
     updateItems,
@@ -81,17 +81,17 @@ test("pluginCatalog: 21 extensions grouped into 5 fixed scenario categories incl
     categoryFilter: "all",
   });
   assert.equal(cold.installedCount, 0);
-  assert.equal(cold.availableCount, 21);
+  assert.equal(cold.availableCount, 22);
   assert.deepEqual(cold.sections.map(s => s.key), ["available"]);
   assert.equal(cold.sections[0]?.label, "未安装插件");
-  assert.equal(cold.sections[0]?.count, 21);
+  assert.equal(cold.sections[0]?.count, 22);
   assert.deepEqual(
     cold.groups.map(g => g.key),
     ["core", "workflow", "automation", "diagnostics", "appearance"],
   );
   assert.equal(
     cold.groups.reduce((acc, g) => acc + g.items.length, 0),
-    21,
+    22,
   );
   const workflowGroup = cold.groups.find(g => g.key === "workflow");
   assert.ok(workflowGroup);
@@ -114,14 +114,14 @@ test("pluginCatalog: 21 extensions grouped into 5 fixed scenario categories incl
     statusFilter: "all",
     categoryFilter: "all",
   });
-  // monitor + kct + custom-tool + multiSession(enabled) = 4 installed; 18 remaining available official plugins
+  // monitor + kct + custom-tool + multiSession(enabled) = 4 installed; 19 remaining available official plugins
   assert.equal(mixed.installedCount, 4);
-  assert.equal(mixed.availableCount, 18);
+  assert.equal(mixed.availableCount, 19);
   assert.deepEqual(mixed.sections.map(s => s.key), ["installed", "available"]);
   assert.equal(mixed.sections[0]?.label, "已安装插件");
   assert.equal(mixed.sections[0]?.count, 4);
   assert.equal(mixed.sections[1]?.label, "未安装插件");
-  assert.equal(mixed.sections[1]?.count, 18);
+  assert.equal(mixed.sections[1]?.count, 19);
   assert.deepEqual(
     new Set(mixed.sections[0]?.items.map(i => i.id)),
     new Set(["kimicode-plus.monitor", "kimicode-plus.kct", "acme.custom-tool", MULTI_SESSION_FEATURE_ID]),
@@ -455,7 +455,7 @@ test("UX polish contracts: two-column grid, translucent skeleton, 4-block modal,
   const hostCss = readFileSync("src/styles/host.css", "utf8");
   const settingsSurface = readFileSync("src/components/SettingsSurface.tsx", "utf8");
   const nativeSettingsCss = readFileSync("src/styles/native-settings-surface.css", "utf8");
-  const slotEngine = readFileSync("src/host/slot-engine.ts", "utf8");
+  const officialSettingsPlugins = readFileSync("src/host/official-settings-plugins.ts", "utf8");
   const hostIndex = readFileSync("src/host/index.ts", "utf8");
   const kitCss = readFileSync("src/plugin-runtime/ui/kit.css", "utf8");
 
@@ -492,15 +492,15 @@ test("UX polish contracts: two-column grid, translucent skeleton, 4-block modal,
   assert.equal(settingsSurface.includes("预装"), false);
 
   // Anti-flash keepalive: switching official plugin subtabs toggles visibility instead of unmounting shadow DOM
-  assert.ok(slotEngine.includes("existingPlugins.hostEl.hidden = true"));
-  assert.ok(slotEngine.includes("entry.hostEl.hidden = false"));
-  assert.ok(slotEngine.includes("desired.add('plugins')"));
+  assert.ok(officialSettingsPlugins.includes("existingPlugins.hostEl.hidden = true"));
+  assert.ok(officialSettingsPlugins.includes("entry.hostEl.hidden = false"));
+  assert.ok(officialSettingsPlugins.includes("desired.add('plugins')"));
 
   // Three-layer z-index规范 and removal of 2147483000
   assert.ok(kitCss.includes("--ekdp-z-banner: 9100"));
   assert.ok(kitCss.includes("--ekdp-z-widget: 9300"));
   assert.ok(kitCss.includes("--ekdp-z-modal: 9500"));
-  assert.equal(slotEngine.includes("2147483000"), false);
+  assert.doesNotMatch(officialSettingsPlugins + readFileSync("src/host/slot-engine.ts", "utf8"), /2147483000/);
   assert.equal(nativeSettingsCss.includes("2147483000"), false);
 
   // Scheduler notification requests host main window focus

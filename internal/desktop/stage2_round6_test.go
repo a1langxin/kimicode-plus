@@ -35,8 +35,8 @@ func TestHostUIApplyReportsRollbackFailureWhenPreviousBackupMissing(t *testing.T
 	}
 	a1, s1, d1 := buildTestHostUIArchive(t, v1Files)
 	a2, s2, d2 := buildTestHostUIArchive(t, v2Files)
-	e1 := HostUIEntry{Version: "0.2.29", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.21.zip", ArchiveBytes: int64(len(a1)), ArchiveSHA256: s1, ContentDigest: d1}
-	e2 := HostUIEntry{Version: "0.2.30", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.22.zip", ArchiveBytes: int64(len(a2)), ArchiveSHA256: s2, ContentDigest: d2}
+	e1 := HostUIEntry{Version: "0.2.33", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.21.zip", ArchiveBytes: int64(len(a1)), ArchiveSHA256: s1, ContentDigest: d1}
+	e2 := HostUIEntry{Version: "0.2.34", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.22.zip", ArchiveBytes: int64(len(a2)), ArchiveSHA256: s2, ContentDigest: d2}
 	m1 := signTestHostUIManifest(t, priv, "test-key", e1)
 	m2 := signTestHostUIManifest(t, priv, "test-key", e2)
 	serveV2 := false
@@ -208,7 +208,7 @@ func TestHostUIRollbackAndVerifyDetectsCorruptedPrevious(t *testing.T) {
 		"host/enhancement.css": []byte(".v1{}"),
 	}
 	a1, s1, d1 := buildTestHostUIArchive(t, v1Files)
-	e1 := HostUIEntry{Version: "0.2.29", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.21.zip", ArchiveBytes: int64(len(a1)), ArchiveSHA256: s1, ContentDigest: d1}
+	e1 := HostUIEntry{Version: "0.2.33", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.21.zip", ArchiveBytes: int64(len(a1)), ArchiveSHA256: s1, ContentDigest: d1}
 	m1 := signTestHostUIManifest(t, priv, "test-key", e1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -336,9 +336,9 @@ func TestHostUIApplyPostReattachQuarantineRollsBackPreviousAndPreservesReplaceme
 			"host/enhancement.css": []byte(".v" + v + "{}"),
 		}
 		arch, sha, dig := buildTestHostUIArchive(t, files)
-		e := HostUIEntry{Version: "0.2." + v, MinCoreVersion: "0.2.14", Archive: "host-ui-0.2." + v + ".zip", ArchiveBytes: int64(len(arch)), ArchiveSHA256: sha, ContentDigest: dig}
-		m := signTestHostUIManifest(t, priv, "test-key", e)
-		return arch, e, m, files
+		version := "999.0." + v
+		e := HostUIEntry{Version: version, MinCoreVersion: "0.2.14", Archive: "host-ui-" + version + ".zip", ArchiveBytes: int64(len(arch)), ArchiveSHA256: sha, ContentDigest: dig}
+		return arch, e, signTestHostUIManifest(t, priv, "test-key", e), files
 	}
 	a1, e1, m1, _ := makeBundle("31")
 	a2, e2, m2, _ := makeBundle("32")

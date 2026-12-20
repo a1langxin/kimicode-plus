@@ -1,6 +1,5 @@
-import type {
-  AdapterStatus,
-} from "../../adapters/types.js";
+import type { AdapterStatus } from "../../adapters/types.js";
+import { extBridgeApi } from "./lib/extBridgeApi.js"; export type { ExtBridgeModel, ExtBridgeActionResponse, ExtBridgeState } from "./lib/extBridgeApi.js";
 import type {
   PluginActivationEvent,
   PluginContributes,
@@ -690,7 +689,7 @@ export function installOfficialPlugin(id: string, body?: PluginUpdateRequest): P
   });
 }
 
-async function desktopAction<T>(action: string, body: unknown = {}): Promise<T> {
+export async function desktopAction<T>(action: string, body: unknown = {}): Promise<T> {
   const result = await request<{ value: T }>(`/desktop/actions/${encodeURIComponent(action)}`, {
     method: "POST",
     body,
@@ -741,6 +740,7 @@ export const api = {
     apply: applyHostUI,
     reset: resetHostUI,
   },
+  extbridge: extBridgeApi,
   devWatch,
   pluginLegal: (id: string) => request<PluginLegal>(`/plugins/${encodeURIComponent(id)}/legal`),
   auth: {

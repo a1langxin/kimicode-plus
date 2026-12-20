@@ -2,7 +2,7 @@
 
 ## 身份卡
 
-- `kimicode-plus.pet`，桌面宠物，`1.0.6`。按需签名安装的官方扩展，支持独立热更。
+- `kimicode-plus.pet`，桌面宠物，`1.0.7`。按需签名安装的官方扩展，支持独立热更。
 - `apiVersion: 2`，`executionMode: inline`（清单缺省），`minCoreVersion: 0.2.15`，`hostVersions: ["1.*"]`。
 - 官方运行时文件集含 `plugin.json`、`renderer.js`、`LICENSE`。默认 7 款内置形象由 `renderer.js` 内嵌无损 WebP 图集 `BUILTIN_ARTWORK` 自包含绘制；历史未被引用的 `artwork/*.svg` 已于 `1.0.6` 移至 `plugins/pet-src/artwork/` 作为源资产归档，不再随发行包重复打包。
 
@@ -16,7 +16,7 @@
 
 - 能力为 `ui:floating`、`ui:entry`、`ui:right-panel`、`sessions:read`、`storage`、`storage:blob`、`commands`（严禁在热更中扩充能力或新增 `activationEvents`）。`pet-panel` 进入形象库与设置，悬浮宠物挂到 `floating`。
 - 业务动作 `sessions.list`、`sessions.view`、`sessions.open`。图集经 `ctx.storage.blobs` 使用 `storage.blob.list`、`storage.blob.get`、`storage.blob.put`、`storage.blob.delete`、`storage.blob.importZip`。
-- 订阅浮层可见时的 `session:<id>`（含当前会话和近期候选），监听 `ekd:active-session` 和 `visibilitychange`；当订阅能力缺失或订阅失败时自动降级为 12s→60s 低频指数退避回读，隐藏或卸载时停止。
+- 与任务总览共用构建期会话分类规则。订阅浮层可见时的 `session:<id>`（含当前会话和近期候选），监听 `ekd:active-session` 和 `visibilitychange`；当订阅能力缺失或订阅失败时自动降级为 12s→60s 低频指数退避回读，隐藏或卸载时停止。
 - 读写 `visible`、`size`、`dockToEdge`、`linkSessions`、`patrolEnabled`、`pet.position`、`pet.activeSource`、`pet.sheetConfigs`、`pet.motionMode`、`pet.onboardingDismissed`。前五项同时供声明式设置使用。
 - 注册 `kimicode-plus.pet.open`、`kimicode-plus.pet.toggle`。可调用任务总览命令 `kimicode-plus.cockpit.open`，并处理未安装或命令失败。
 - Host UI 三处通过固定插件 ID 保留 widget 层级。迁移应同时兼容现行 ID 选择器与宿主 widget 层级，回归遮罩、横幅和其他浮层叠放。[`slot-engine.ts:72`](../../web/src/host/slot-engine.ts#L72) · [`kit.ts:102`](../../web/src/plugin-runtime/ui/kit.ts#L102) · [`kit.css:703`](../../web/src/plugin-runtime/ui/kit.css#L703)

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"reflect"
+	"time"
 )
 
 type switchProvider struct {
@@ -14,28 +16,23 @@ type switchProvider struct {
 	baseURL   string
 }
 
-// Copy only the two maps we edit. The original object remains intact for rollback.
-func copySwitchProvider(current map[string]any) (map[string]any, map[string]any) {
+var switchProviderFields = []string{"baseUrl", "base_url", "type", "apiKey"}
+var switchOAuthFields = []string{"key", "oauthHost", "oauth_host", "host", "storage"}
+
+func (p switchProvider) patch(current map[string]any) map[string]any {
 	provider := maps.Clone(current)
+	if provider == nil {
+		provider = map[string]any{"type": "kimi", "apiKey": ""}
+	}
 	original, _ := current["oauth"].(map[string]any)
 	oauth := maps.Clone(original)
 	if oauth == nil {
 		oauth = map[string]any{}
 	}
 	delete(provider, "base_url")
+	provider["baseUrl"] = p.baseURL
 	delete(oauth, "host")
 	delete(oauth, "oauth_host")
-	provider["oauth"] = oauth
-	return provider, oauth
-}
-
-func (p switchProvider) patch(current map[string]any) map[string]any {
-	if current == nil {
-		// A signed-out client may have no managed provider yet.
-		current = map[string]any{"type": "kimi", "apiKey": ""}
-	}
-	provider, oauth := copySwitchProvider(current)
-	provider["baseUrl"] = p.baseURL
 	oauth["key"] = "oauth/" + sanitizeOAuthKey(p.oauthKey)
 	if _, ok := oauth["storage"]; !ok {
 		oauth["storage"] = "file"
@@ -45,63 +42,74 @@ func (p switchProvider) patch(current map[string]any) map[string]any {
 	} else {
 		delete(oauth, "oauthHost")
 	}
+	provider["oauth"] = oauth
 	return provider
 }
 
-// Merge only switch-owned fields into the latest version, retaining unrelated concurrent edits.
-func restoreSwitchProvider(latest, previous map[string]any) map[string]any {
-	provider, oauth := copySwitchProvider(latest)
-	if base, ok := previous["baseUrl"]; ok {
-		provider["baseUrl"] = base
-	} else if base, ok := previous["base_url"]; ok {
-		provider["baseUrl"] = base
-	}
-	if prev, ok := previous["oauth"].(map[string]any); ok {
-		if key, ok := prev["key"]; ok {
-			oauth["key"] = key
+func matchingSwitchField(a, b map[string]any, key string) bool {
+	x, hasX := a[key]
+	y, hasY := b[key]
+	return hasX == hasY && reflect.DeepEqual(x, y)
+}
+
+func restoreSwitchFields(latest, previous, written map[string]any, fields []string) error {
+	for _, key := range fields {
+		if matchingSwitchField(latest, previous, key) {
+			continue
 		}
-		if host, ok := prev["oauthHost"]; ok {
-			oauth["oauthHost"] = host
-		} else if host, ok := prev["oauth_host"]; ok {
-			oauth["oauthHost"] = host
+		if !matchingSwitchField(latest, written, key) {
+			return fmt.Errorf("官方供应商配置字段 %s 发生并发修改", key)
+		}
+		if value, present := previous[key]; present {
+			latest[key] = value
 		} else {
-			delete(oauth, "oauthHost")
+			delete(latest, key)
 		}
 	}
-	return provider
-}
-
-func (tx *accountSwitchTransaction) recheckProvider(ctx context.Context) error {
-	s := tx.service
-	key, host, base, exists, err := s.readManagedProviderConfig(ctx)
-	if !tx.providerExists {
-		if err != nil {
-			return fmt.Errorf("写入前复核官方供应商配置失败：%w", err)
-		}
-		if exists {
-			return &NativeError{Code: "CONFIG_CONFLICT", Status: http.StatusConflict, Message: "切换期间官方供应商配置已被其他操作创建，已中止切换"}
-		}
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("读取官方供应商配置失败：%w", err)
-	}
-	source := tx.source
-	if !exists || key != source.oauthKey || host != source.oauthHost || normalizeBindingBaseURL(base) != normalizeBindingBaseURL(source.baseURL) {
-		return &NativeError{Code: "CONFIG_CONFLICT", Status: http.StatusConflict, Message: "切换期间官方供应商配置被外部修改，已中止切换"}
-	}
-	current, ok, err := s.readManagedProviderObject(ctx)
-	if err != nil {
-		return fmt.Errorf("读取官方供应商配置失败：%w", err)
-	}
-	if !ok {
-		return errors.New("切换期间官方供应商配置发生变化")
-	}
-	tx.previousProvider = current
 	return nil
 }
 
-func (tx *accountSwitchTransaction) writeProvider(ctx context.Context, provider any) error {
+func restoreSwitchProvider(latest, previous, written map[string]any) (map[string]any, error) {
+	if latest == nil {
+		if previous == nil {
+			return nil, nil
+		}
+		return nil, errors.New("官方供应商配置已被其他操作删除")
+	}
+	provider := maps.Clone(latest)
+	if err := restoreSwitchFields(provider, previous, written, switchProviderFields); err != nil {
+		return nil, err
+	}
+	latestOAuth, _ := latest["oauth"].(map[string]any)
+	previousOAuth, hadOAuth := previous["oauth"].(map[string]any)
+	writtenOAuth, _ := written["oauth"].(map[string]any)
+	if latestOAuth == nil {
+		if !matchingSwitchField(latest, previous, "oauth") {
+			return nil, errors.New("官方供应商 OAuth 配置发生并发修改")
+		}
+	} else {
+		oauth := maps.Clone(latestOAuth)
+		if err := restoreSwitchFields(oauth, previousOAuth, writtenOAuth, switchOAuthFields); err != nil {
+			return nil, err
+		}
+		if len(oauth) != 0 || hadOAuth {
+			provider["oauth"] = oauth
+		} else if value, present := previous["oauth"]; present {
+			provider["oauth"] = value
+		} else {
+			delete(provider, "oauth")
+		}
+	}
+	if previous == nil {
+		if len(provider) != 0 {
+			return nil, errors.New("本次创建的官方供应商配置包含并发修改")
+		}
+		return nil, nil
+	}
+	return provider, nil
+}
+
+func (tx *accountSwitchTransaction) writeProvider(ctx context.Context, provider map[string]any) error {
 	_, err := tx.service.kap.Request(ctx, http.MethodPost, "/config", map[string]any{
 		"providers": map[string]any{defaultManagedProviderID: provider},
 	})
@@ -109,46 +117,94 @@ func (tx *accountSwitchTransaction) writeProvider(ctx context.Context, provider 
 	return err
 }
 
-// Release configSaveMu before the caller starts rollback, which needs the same lock.
-func (tx *accountSwitchTransaction) applyProvider(ctx context.Context) error {
-	if tx.providerExists && !tx.keysDiffer {
-		return nil
-	}
-	s := tx.service
-	s.configSaveMu.Lock()
-	if err := tx.recheckProvider(ctx); err != nil {
-		s.configSaveMu.Unlock()
-		return err
-	}
-	dest := tx.destination
-	patch := dest.patch(tx.previousProvider)
-	// The server may apply the patch before returning an error.
-	tx.patchAttempted = true
-	if err := tx.writeProvider(ctx, patch); err != nil {
-		s.configSaveMu.Unlock()
-		if !tx.providerExists {
-			return fmt.Errorf("补回官方账号供应商配置失败：%w", err)
+func (p switchProvider) matches(configuredKey string, managed map[string]any) bool {
+	key, host, base := managedProviderRoute(managed)
+	return managed != nil && key == configuredKey && host == p.oauthHost && normalizeBindingBaseURL(base) == normalizeBindingBaseURL(p.baseURL)
+}
+
+func matchingSwitchFields(a, b map[string]any) bool {
+	for _, key := range switchProviderFields {
+		if !matchingSwitchField(a, b, key) {
+			return false
 		}
-		return fmt.Errorf("同步官方账号凭据路径失败：%w", err)
 	}
-	key, host, base, exists, err := s.readManagedProviderConfig(ctx)
-	s.configSaveMu.Unlock()
-	if err != nil || !exists || key != sanitizeOAuthKey(dest.oauthKey) || host != dest.oauthHost || normalizeBindingBaseURL(base) != normalizeBindingBaseURL(dest.baseURL) {
-		return errors.New("官方供应商配置回读校验未通过")
+	aOAuth, _ := a["oauth"].(map[string]any)
+	bOAuth, _ := b["oauth"].(map[string]any)
+	for _, key := range switchOAuthFields {
+		if !matchingSwitchField(aOAuth, bOAuth, key) {
+			return false
+		}
+	}
+	return (a == nil) == (b == nil) && ((aOAuth != nil && bOAuth != nil) || matchingSwitchField(a, b, "oauth"))
+}
+
+func (tx *accountSwitchTransaction) checkAppliedProvider(ctx context.Context) error {
+	current, _, err := tx.service.readManagedProviderObject(ctx)
+	if err != nil {
+		return fmt.Errorf("官方供应商配置回读校验未通过：%w", err)
+	}
+	expected := tx.writtenProvider
+	if expected == nil {
+		expected = tx.previousProvider
+	}
+	if !tx.destination.matches(tx.destination.oauthKey, current) || !matchingSwitchFields(current, expected) {
+		return errors.New("官方供应商配置回读校验未通过：配置与目标账号不符")
 	}
 	return nil
 }
 
-func (tx *accountSwitchTransaction) restoreProvider(ctx context.Context) error {
+func (tx *accountSwitchTransaction) applyProvider(ctx context.Context) error {
 	s := tx.service
 	s.configSaveMu.Lock()
 	defer s.configSaveMu.Unlock()
-	var restore any // nil removes a provider that did not exist before this switch.
-	if previous := tx.previousProvider; previous != nil {
-		restore = previous
-		if latest, exists, err := s.readManagedProviderObject(ctx); err == nil && exists && latest != nil {
-			restore = restoreSwitchProvider(latest, previous)
-		}
+	current, exists, err := s.readManagedProviderObject(ctx)
+	if err != nil {
+		return fmt.Errorf("写入前复核官方供应商配置失败：%w", err)
 	}
-	return tx.writeProvider(ctx, restore)
+	if !matchingSwitchFields(current, tx.initialProvider) {
+		return &NativeError{Code: "CONFIG_CONFLICT", Status: http.StatusConflict, Message: "切换期间官方供应商配置被外部修改，已中止切换"}
+	}
+	tx.previousProvider = current
+	dest := tx.destination
+	if dest.matches(dest.oauthKey, current) {
+		return nil
+	}
+	tx.writtenProvider = dest.patch(current)
+	if err := tx.writeProvider(ctx, tx.writtenProvider); err != nil {
+		if !exists {
+			return fmt.Errorf("补回官方账号供应商配置失败：%w", err)
+		}
+		return fmt.Errorf("同步官方账号凭据路径失败：%w", err)
+	}
+	return tx.checkAppliedProvider(ctx)
+}
+
+func (tx *accountSwitchTransaction) restoreProvider() error {
+	s := tx.service
+	s.configSaveMu.Lock()
+	defer s.configSaveMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	latest, _, err := s.readManagedProviderObject(ctx)
+	if err != nil {
+		return fmt.Errorf("回滚前读取失败：%w", err)
+	}
+	restore, err := restoreSwitchProvider(latest, tx.previousProvider, tx.writtenProvider)
+	if err != nil {
+		return err
+	}
+	if reflect.DeepEqual(latest, restore) {
+		return nil
+	}
+	if err := tx.writeProvider(ctx, restore); err != nil {
+		return err
+	}
+	actual, _, err := s.readManagedProviderObject(ctx)
+	if err != nil {
+		return fmt.Errorf("回滚后回读失败：%w", err)
+	}
+	if !reflect.DeepEqual(actual, restore) {
+		return errors.New("回滚后回读不符：供应商配置未恢复到预期状态")
+	}
+	return nil
 }

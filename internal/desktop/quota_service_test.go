@@ -169,6 +169,7 @@ func TestQuotaBalancesReadsKimiHomeCredentialsAndWalletWithoutLeak(t *testing.T)
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", decoyHome)
+	t.Setenv("USERPROFILE", decoyHome)
 
 	kapHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeNativeTestEnvelope(w, map[string]any{"items": []any{}})
@@ -185,9 +186,11 @@ func TestQuotaBalancesReadsKimiHomeCredentialsAndWalletWithoutLeak(t *testing.T)
 	}
 
 	service, _ := newAutomationTestServiceWithHome(t, kapHandler, kimiHome)
+	var codeCalls atomic.Int32
 	service.quota.httpClient = &http.Client{
 		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			if req.URL.String() == quota.CodeUsageEndpoint {
+				codeCalls.Add(1)
 				if auth := req.Header.Get("Authorization"); auth != "Bearer "+kimiToken {
 					t.Fatalf("codeusage auth = %q", auth)
 				}
@@ -242,5 +245,38 @@ func TestQuotaBalancesReadsKimiHomeCredentialsAndWalletWithoutLeak(t *testing.T)
 	isolatedKimi, ok := isolatedState.KimiCode.(quota.CodeUsageState)
 	if !ok || isolatedKimi.Status != "not_configured" {
 		t.Fatalf("empty home kimiCode = %#v, want not_configured", isolatedState.KimiCode)
+	}
+
+	for _, tc := range []struct {
+		name      string
+		config    any
+		switching bool
+	}{
+		{"malformed managed provider", map[string]any{"providers": "bad"}, false},
+		{"explicit key missing", map[string]any{"providers": map[string]any{defaultManagedProviderID: map[string]any{"oauth": map[string]any{"key": "unavailable"}}}}, false},
+		{"switch in progress", map[string]any{}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := newAutomationTestServiceWithHome(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == NativeAPI+"/config" {
+					writeNativeTestEnvelope(w, tc.config)
+					return
+				}
+				kapHandler.ServeHTTP(w, r)
+			}), kimiHome)
+			s.quota.httpClient = service.quota.httpClient
+			if tc.switching {
+				s.switchMu.Lock()
+				defer s.switchMu.Unlock()
+			}
+			raw, err := s.Action(t.Context(), "quota.balances", json.RawMessage(`{"refresh":true}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			usage, ok := raw.(quota.State).KimiCode.(quota.CodeUsageState)
+			if !ok || usage.Status != "not_configured" || codeCalls.Load() != 1 {
+				t.Fatalf("unresolved credential triggered quota lookup: status=%q, total calls=%d", usage.Status, codeCalls.Load())
+			}
+		})
 	}
 }

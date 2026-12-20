@@ -18,8 +18,8 @@ Multi-account management is part of the native bridge, not a standalone HTTP sur
 
 ## Self-update
 
-- `GET /update/status` returns state, currentVersion, latestVersion, checkedAt, publishedAt, releaseUrl, releaseNotes, updateAvailable, canApply, cannotApplyReason, note, error, downloadedBytes/totalBytes, autoCheck and the last attempt. Safe mode forces `canApply=false`.
-- `POST /update/check` and `POST /update/apply` require `update:write`; `POST /update/auto-check` toggles the periodic check and is also `update:write`. `GET /update/status` is `update:read`.
+- `GET /update/status` returns state, currentVersion, latestVersion, checkedAt, publishedAt, releaseUrl, releaseNotes, updateAvailable, canApply, cannotApplyReason, note, error, downloadedBytes/totalBytes and the last attempt. Safe mode forces `canApply=false`.
+- `POST /update/check` and `POST /update/apply` are explicit core update actions and require `update:write`. `GET /update/status` is read-only and requires `update:read`. Plugin update checks are independent.
 - Sources are the CNB domestic mirror first and GitHub Releases as fallback, both read through the fixed manifest entry `latest/download/manifest.json`; archives and `SHA256SUMS` come from the same source at `download/v<version>/`. An embedded Ed25519 signature is verified with a built-in public key and binds the archive SHA-256. The signed digest must agree with `SHA256SUMS`, including on fallback downloads. Historical unsigned manifests remain accepted unless `EKD_UPDATE_REQUIRE_SIGNATURE=1` is set. Invalid signatures and digest mismatches reject the corresponding source.
 - The manifest is the only version source: the client does not call the rate-limited anonymous GitHub REST API by default. `EKD_UPDATE_MIRROR_BASE=off` disables the mirror for isolated tests.
 

@@ -71,7 +71,7 @@ export function createPluginRuntime(options: RuntimeOptions) {
   }
 
   function isInstanceLive(instance: ActivationInstance): boolean {
-    if (instance.disposed) return false;
+    if (instance.scope.closed) return false;
     if (currentGeneration.get(instance.id) !== instance.generation) return false;
     const matchesActive = instance.activePlugin !== null && active.get(instance.id) === instance.activePlugin;
     return matchesActive || currentActivation(instance) !== null;
@@ -217,13 +217,19 @@ export function createPluginRuntime(options: RuntimeOptions) {
         report(item.error, item.code, item.message);
       }
       if (superseded()) return abandon(plugin);
-      instance.readyPending = true;
-      await flushPendingReady(instance);
-      if (superseded()) return abandon(plugin);
-      await Promise.resolve(
-        options.onActivated?.(install.id, { token: install.token, revision: install.revision }),
-      ).catch(() => {});
-      resolve(plugin);
+      scope.add(entry.cancel);
+      try {
+        instance.readyPending = true;
+        await flushPendingReady(instance);
+        if (superseded()) return abandon(plugin);
+        await Promise.resolve(
+          options.onActivated?.(install.id, { token: install.token, revision: install.revision }),
+        ).catch(() => {});
+        if (superseded() || scope.closed) return abandon(plugin);
+        resolve(plugin);
+      } finally {
+        scope.remove(entry.cancel);
+      }
     })().catch(reject);
     return entry.promise;
   }

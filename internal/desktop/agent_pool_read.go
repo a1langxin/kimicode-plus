@@ -28,9 +28,11 @@ type agentPoolSnapshot struct {
 
 type agentPoolSetResult struct {
 	agentPoolSnapshot
-	ReadbackMatched bool   `json:"readbackMatched"`
-	MigrationBackup string `json:"migrationBackup,omitempty"`
-	LegacyRetained  int    `json:"legacyRetained,omitempty"`
+	ConfigWriteWarning string `json:"configWriteWarning,omitempty"`
+	ConfigWriteBackup  string `json:"configWriteBackup,omitempty"`
+	ReadbackMatched    bool   `json:"readbackMatched"`
+	MigrationBackup    string `json:"migrationBackup,omitempty"`
+	LegacyRetained     int    `json:"legacyRetained,omitempty"`
 }
 
 func agentPoolRevision(entries []agentPoolEntry, defaultModel string, timeoutMs, maxStepsPerTurn int) string {
@@ -48,50 +50,6 @@ func agentPoolRevision(entries []agentPoolEntry, defaultModel string, timeoutMs,
 	return hex.EncodeToString(sum[:])
 }
 
-// readSecondaryModel scans the official /config with a raw token decoder so the
-// models map keeps the exact key order the config file holds: that order is the
-// subagent pool's drag priority, and any map-based decode would silently
-// alphabetise it.
-func readSecondaryModel(raw json.RawMessage) (json.RawMessage, error) {
-	if !isJSONObject(raw) {
-		return nil, errors.New("官方配置响应无效")
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	secondary := json.RawMessage("null")
-	var scan func() error
-	scan = func() error {
-		token, err := decoder.Token()
-		if err != nil {
-			return err
-		}
-		if token != json.Delim('{') {
-			return nil
-		}
-		for decoder.More() {
-			field, err := decoder.Token()
-			if err != nil {
-				return err
-			}
-			key := field.(string)
-			var value json.RawMessage
-			if err := decoder.Decode(&value); err != nil {
-				return err
-			}
-			if key == "secondary_model" {
-				secondary = value
-			}
-		}
-		if _, err := decoder.Token(); err != nil {
-			return err
-		}
-		return nil
-	}
-	if err := scan(); err != nil {
-		return nil, err
-	}
-	return secondary, nil
-}
 func skipJSONValue(decoder *json.Decoder) error {
 	token, err := decoder.Token()
 	if err != nil {
@@ -275,19 +233,20 @@ type agentPoolState struct {
 	rawTimeout, rawSteps agentRawIntField
 }
 
-func (s *NativeService) readAgentPool(ctx context.Context) (agentPoolState, error) {
+func (s *NativeService) readAgentConfigRoot(ctx context.Context) (map[string]json.RawMessage, error) {
 	raw, err := s.kap.Request(ctx, http.MethodGet, "/config", nil)
 	if err != nil {
-		return agentPoolState{}, err
+		return nil, err
 	}
-	root, err := agentConfigRoot(raw)
+	return agentConfigRoot(raw)
+}
+
+func (s *NativeService) readAgentPool(ctx context.Context) (agentPoolState, error) {
+	root, err := s.readAgentConfigRoot(ctx)
 	if err != nil {
 		return agentPoolState{}, err
 	}
-	secondary, err := readSecondaryModel(raw)
-	if err != nil {
-		return agentPoolState{}, err
-	}
+	secondary := root["secondary_model"]
 	parsed := decodeAgentSecondaryModel(secondary)
 	entries := parsed.entries()
 	// Raw fields distinguish a missing value from zero during rollback. Display

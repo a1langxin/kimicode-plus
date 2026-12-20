@@ -110,6 +110,7 @@ async function initialLoad(activate, kit, app) {
   poolSave(view.root).click();
   findButton(view.root, "取消迁移").click();
   equal(callsOf(host, "agents.pool.set").length, 0, "取消迁移不写配置");
+  host.nextWriteWarning = { configWriteWarning: "backup-unverified", configWriteBackup: ".config.toml.ekd-ab0123456789cdef.tmp.0.bak" };
   poolSave(view.root).click();
   findButton(view.root, "备份并迁移").click();
   await until(() => callsOf(host, "agents.pool.set").length === 1, "保存固定强度请求");
@@ -122,6 +123,8 @@ async function initialLoad(activate, kit, app) {
   await until(() => poolStatus(view.root).includes("已按当前顺位保存 2 个模型"), "保存成功提示");
   equal(effortSelect(rows(view.root)[1]).value, "max", "保存后固定强度回显");
   check(poolStatus(view.root).includes("fixture.bak") && poolStatus(view.root).includes("保留 1"), "迁移后报告备份和保留数量");
+  const warning = view.root.querySelector('[role="status"].is-warning');
+  check(warning?.textContent.includes("配置已生效，原文件备份未能核对") && warning.textContent.includes(".config.toml.ekd-ab0123456789cdef.tmp.0.bak"), "成功提示同时显示备份警告和安全文件名");
   const draft = descInput(rows(view.root)[0]);
   type(draft, "草稿");
   draft.focus();
@@ -200,10 +203,13 @@ async function saveDrafts(activate, kit, app) {
   await until(() => poolStatus(view.root).includes("已按当前顺位保存 2 个模型（默认：deepseek/deepseek-v3）"), "默认模型保存成功提示");
   equal([limitInput(view.root, "子代理超时").value, limitInput(view.root, "单轮最大步数").value], ["45", "60"], "保存模型池后其他草稿保留");
   check(!limitSave(view.root, "子代理超时").disabled && !limitSave(view.root, "单轮最大步数").disabled, "其他草稿仍可保存");
+  host.nextWriteWarning = { configWriteWarning: "backup-cleanup", configWriteBackup: "C:\\private\\<img>.bak" };
   limitSave(view.root, "子代理超时").click();
   await until(() => callsOf(host, "agents.pool.set").length === 2, "保存超时请求");
   equal(payloadOf(host, "agents.pool.set", 1), { revision: "rev-2", timeoutMs: 45000 }, "超时请求使用新版本");
   await until(() => limitStatus(view.root, "子代理超时").includes("已保存为 45 秒并读回核对"), "超时保存成功提示");
+  const timeoutStatus = limitStatus(view.root, "子代理超时");
+  check(timeoutStatus.includes("配置已生效，原文件备份清理失败") && !timeoutStatus.includes("private") && !timeoutStatus.includes("<img>"), "超时警告过滤非安全文件名");
   equal(limitInput(view.root, "单轮最大步数").value, "60", "保存超时后步数草稿保留");
   limitSave(view.root, "单轮最大步数").click();
   await until(() => callsOf(host, "agents.pool.set").length === 3, "保存步数请求");

@@ -1,6 +1,6 @@
 # 上游发行参考
 
-以下仅记录上游独立仓库的官方发布约定。套件本地构建与验收遵循[本地规则](../../AGENTS.md)，没有远端发布授权。路径均相对修改版源码。
+以下仅记录上游独立仓库的官方发布约定。本地构建与验收遵循[本地规则](../AGENTS.md)，没有远端发布授权。路径均相对修改版源码。
 
 ## 发布新版本与自动更新契约
 
@@ -16,7 +16,7 @@ https://github.com/wssz527/kimicode-plus/releases/latest/download/manifest.json
 ### 标准发版流程（优先采用）
 
 1. 将 `internal/server/server.go` 中的 `var Version = "<X.Y.Z>"` 更新为新版本号（语义化版本，不含 `v` 前缀）。
-2. 完成上游仓库的全部验证（前端检查与构建、嵌入资产、Go 检查与测试、打包与同步测试、真实二进制验收）。套件本地验证见[分层命令](../../../AGENTS.md#开发约定oil-dev)。
+2. 完成上游仓库的全部验证（前端检查与构建、嵌入资产、Go 检查与测试、打包与同步测试、真实二进制验收）。本地验证见[本地规则](../AGENTS.md)。
 3. 提交发布改动，**并将面向用户的更新说明写入该发布 commit 的提交信息**。`.github/workflows/release.yml` 打包时会读取 `git log -1 --format=%B` 写入 `manifest.json` 的 `releaseNotes`，读取 `git log -1 --format=%cI` 写入 `publishedAt`。后续仅在 GitHub/CNB 网页编辑正文不会同步回 `manifest.json`。
 4. 基于该提交打注释标签 `v<X.Y.Z>` 并推送到远端。GitHub Actions（`.github/workflows/release.yml`）构建、交叉编译并通过 `PLUGIN_SIGNING_PRIVATE_KEY` 签名核心 `manifest.json` 后，将资产上传至 GitHub 草稿。通过 `scripts/sync_cnb_release.py` 同步到 CNB 镜像后公开 GitHub Release。`CNB_TOKEN` 需要 `wssz527/kimicode-plus` 的 `repo-code` 和 `repo-release` 读写权限，默认在构建前检查。手动运行时可显式选择 `skip_cnb_mirror`，镜像会继续提供上一版本。若同标签已有草稿或正式 Release，工作流停止，先核对已有记录。
 

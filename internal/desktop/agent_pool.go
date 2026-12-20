@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	"enhancedkimi/internal/desktop/tomlcfg"
 )
 
 func agentConfigConflict() *NativeError {
@@ -90,6 +92,7 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 		return s.readAgentPool(ctx)
 	}
 	var after agentPoolState
+	var configWriteWarning error
 
 	if needsTOMLReplace {
 		// KAP POST /config calls config.set (deepMerge) where null returns the
@@ -99,13 +102,13 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 		// single atomic <KIMI_CODE_HOME>/config.toml replacement (eliminating any
 		// two-phase POST commit window), waits for KAP's file watcher reload, and
 		// atomically rolls back if reload fails or is cancelled.
-		homeRoot, openErr := openSafeKimiHomeRoot(s.kap.Home())
+		homeRoot, openErr := tomlcfg.OpenSafeKimiHomeRoot(s.kap.Home())
 		if openErr != nil {
 			return nil, &NativeError{Code: "AGENT_CONFIG_UNAVAILABLE", Message: openErr.Error(), Status: http.StatusConflict}
 		}
 		defer homeRoot.Close()
 
-		originalTOML, readErr := readSafeConfigTOML(homeRoot)
+		originalTOML, readErr := tomlcfg.ReadSafeConfigTOML(homeRoot)
 		if readErr != nil {
 			return nil, &NativeError{
 				Code:    "AGENT_CONFIG_CONFLICT",
@@ -137,13 +140,18 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 			return nil, &NativeError{Code: "AGENT_CONFIG_INVALID", Message: rewriteErr.Error(), Status: http.StatusBadRequest}
 		}
 
+		var postReplace *tomlcfg.PostReplaceError
 		restoreTOML := func() error {
+			if postReplace != nil && !postReplace.OriginalVerified {
+				return errors.New("被替换的版本尚未核实，已停止回滚")
+			}
 			rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), agentPoolReloadTimeout)
 			defer rbCancel()
 
 			var writeErr error
+			var rollbackWarning error
 			for attempt := 0; attempt < 5; attempt++ {
-				currentDisk, curReadErr := readSafeConfigTOML(homeRoot)
+				currentDisk, curReadErr := tomlcfg.ReadSafeConfigTOML(homeRoot)
 				if curReadErr != nil {
 					return fmt.Errorf("回滚前读取配置文件失败：%w", curReadErr)
 				}
@@ -160,11 +168,16 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 					return errors.New("配置文件中的受管节已被并发修改，跳过覆盖以保护其他改动")
 				}
 
-				writeErr = writeSafeConfigTOMLAtomicIfUnchanged(homeRoot, currentDisk, targetTOML)
+				writeErr = tomlcfg.WriteSafeConfigTOMLAtomicIfUnchanged(homeRoot, currentDisk, targetTOML)
 				if writeErr == nil {
 					break
 				}
-				if !errors.Is(writeErr, errConfigTOMLChangedConcurrently) {
+				if committed, ok := writeErr.(*tomlcfg.PostReplaceError); ok {
+					rollbackWarning = committed
+					writeErr = nil
+					break
+				}
+				if !errors.Is(writeErr, tomlcfg.ErrConfigTOMLChangedConcurrently) {
 					return fmt.Errorf("原子写回原配置失败：%w", writeErr)
 				}
 			}
@@ -187,6 +200,9 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 						poolOK = poolOK && restored.efforts.revision("") == efforts.revision("")
 					}
 					if poolOK && timeoutOK && stepsOK {
+						if rollbackWarning != nil {
+							configWriteWarning = errors.Join(configWriteWarning, rollbackWarning)
+						}
 						return nil
 					}
 					if !poolOK {
@@ -211,14 +227,14 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 					if lastVerifyErr == nil {
 						lastVerifyErr = rbCtx.Err()
 					}
-					return fmt.Errorf("核验配置文件恢复结果超时：%w", lastVerifyErr)
+					return errors.Join(fmt.Errorf("核验配置文件恢复结果超时：%w", lastVerifyErr), rollbackWarning)
 				case <-timer.C:
 				}
 			}
 			if lastVerifyErr == nil {
 				lastVerifyErr = errors.New("宿主未重载回原始配置状态")
 			}
-			return fmt.Errorf("核验配置文件恢复结果失败：%w", lastVerifyErr)
+			return errors.Join(fmt.Errorf("核验配置文件恢复结果失败：%w", lastVerifyErr), rollbackWarning)
 		}
 
 		if changes.migrate {
@@ -227,9 +243,18 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 				return nil, fmt.Errorf("无法备份，已取消迁移：%w", err)
 			}
 		}
-		if writeErr := writeSafeConfigTOMLAtomicIfUnchanged(homeRoot, originalTOML, rewrittenTOML); writeErr != nil {
-			if errors.Is(writeErr, errConfigTOMLChangedConcurrently) {
-				return nil, agentConfigConflict()
+		writeErr := tomlcfg.WriteSafeConfigTOMLAtomicIfUnchanged(homeRoot, originalTOML, rewrittenTOML)
+		postReplace, _ = writeErr.(*tomlcfg.PostReplaceError)
+		if postReplace != nil {
+			configWriteWarning = postReplace
+		} else if writeErr != nil {
+			if errors.Is(writeErr, tomlcfg.ErrConfigTOMLChangedConcurrently) {
+				s.invalidateOfficialConfigCache()
+				conflict := agentConfigConflict()
+				if writeErr != tomlcfg.ErrConfigTOMLChangedConcurrently {
+					conflict.Message += "：" + writeErr.Error()
+				}
+				return nil, conflict
 			}
 			return nil, fmt.Errorf("原子写入官方配置文件失败：%w", writeErr)
 		}
@@ -276,21 +301,22 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 			case <-ctx.Done():
 				timer.Stop()
 				if rbErr := restoreTOML(); rbErr != nil {
-					return nil, fmt.Errorf("等待配置重载已取消（%w），且恢复原配置文件失败：%v", ctx.Err(), rbErr)
+					return nil, errors.Join(fmt.Errorf("等待配置重载已取消（%w），恢复原配置：%w", ctx.Err(), rbErr), configWriteWarning)
 				}
-				return nil, ctx.Err()
+				return nil, errors.Join(ctx.Err(), configWriteWarning)
 			case <-timer.C:
 			}
 		}
 		if !allReloaded {
 			if rbErr := restoreTOML(); rbErr != nil {
-				return nil, fmt.Errorf("配置变更未在宿主生效（最后错误：%v），且恢复原配置文件失败：%v", lastReadErr, rbErr)
+				return nil, errors.Join(fmt.Errorf("配置变更未在宿主生效（最后错误：%v），恢复原配置：%w", lastReadErr, rbErr), configWriteWarning)
 			}
-			return nil, &NativeError{
-				Code:    "AGENT_CONFIG_CONFLICT",
-				Message: "模型池与运行参数配置未能在宿主重载生效（可能受环境变量覆盖或并发修改），已恢复原配置文件，请刷新后重试",
-				Status:  http.StatusConflict,
+			conflict := agentConfigConflict()
+			conflict.Message = "模型池与运行参数配置未能在宿主重载生效（可能受环境变量覆盖或并发修改），已恢复原配置文件，请刷新后重试"
+			if configWriteWarning != nil {
+				conflict.Message += "：" + configWriteWarning.Error()
 			}
+			return nil, conflict
 		}
 	} else {
 		postPatch := map[string]json.RawMessage{}
@@ -324,6 +350,13 @@ func (s *NativeService) agentsPoolSet(ctx context.Context, input map[string]any)
 	}
 
 	result := agentPoolSetResult{agentPoolSnapshot: after.snapshot(), ReadbackMatched: true, MigrationBackup: backup}
+	if warning, ok := configWriteWarning.(*tomlcfg.PostReplaceError); ok {
+		result.ConfigWriteBackup = warning.Backup
+		result.ConfigWriteWarning = "backup-unverified"
+		if warning.OriginalVerified {
+			result.ConfigWriteWarning = "backup-cleanup"
+		}
+	}
 	if changes.migrate {
 		for _, id := range after.efforts.Hidden {
 			if efforts.Legacy[id] != "" {

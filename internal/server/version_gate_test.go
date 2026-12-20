@@ -221,8 +221,8 @@ func TestServerVersionGateWithRealDiskPlugins(t *testing.T) {
 	if accountsEntry.MinCoreVersion != "0.2.25" {
 		t.Fatalf("real accounts minCoreVersion = %q, want 0.2.25", accountsEntry.MinCoreVersion)
 	}
-	if monitorEntry.MinCoreVersion != "0.2.23" {
-		t.Fatalf("real monitor minCoreVersion = %q, want 0.2.23", monitorEntry.MinCoreVersion)
+	if monitorEntry.MinCoreVersion != "0.2.30" {
+		t.Fatalf("real monitor minCoreVersion = %q, want 0.2.30", monitorEntry.MinCoreVersion)
 	}
 	signed, err := plugins.SignPluginCatalog(plugins.OfficialPluginCatalog{
 		GeneratedAt:     "2026-12-03T00:00:00Z",
@@ -273,19 +273,29 @@ func TestServerVersionGateWithRealDiskPlugins(t *testing.T) {
 		return mgr
 	}
 
-	curMgr := newMgr(Version)
+	const compatibleCore = "0.2.30"
+	curMgr := newMgr(compatibleCore)
 	stCur, err := curMgr.CheckUpdates(ctx)
 	if err != nil {
-		t.Fatalf("check updates at %s: %v", Version, err)
+		t.Fatalf("check updates at %s: %v", compatibleCore, err)
 	}
 	if !stCur.Items["kimicode-plus.accounts"].CanApply {
-		t.Fatalf("core %s must allow installing real accounts plugin: %+v", Version, stCur.Items["kimicode-plus.accounts"])
+		t.Fatalf("core %s must allow installing real accounts plugin: %+v", compatibleCore, stCur.Items["kimicode-plus.accounts"])
 	}
 	if !stCur.Items["kimicode-plus.monitor"].CanApply {
-		t.Fatalf("core %s must allow installing real monitor plugin: %+v", Version, stCur.Items["kimicode-plus.monitor"])
+		t.Fatalf("core %s must allow installing real monitor plugin: %+v", compatibleCore, stCur.Items["kimicode-plus.monitor"])
 	}
 	if _, err := curMgr.ApplyUpdate(ctx, "kimicode-plus.accounts", plugins.UpdateRequest{ExpectedVersion: accountsEntry.Version, ConfirmCapabilities: true, ConfirmPrivileged: true}); err != nil {
-		t.Fatalf("install real accounts plugin on core %s: %v", Version, err)
+		t.Fatalf("install real accounts plugin on core %s: %v", compatibleCore, err)
+	}
+
+	if _, err := curMgr.ApplyUpdate(ctx, "kimicode-plus.monitor", plugins.UpdateRequest{ExpectedVersion: monitorEntry.Version, ConfirmCapabilities: true}); err != nil {
+		t.Fatalf("install real monitor plugin on core %s: %v", compatibleCore, err)
+	}
+	localMgr := newMgr("0.2.28+local.8")
+	local, err := localMgr.CheckUpdates(ctx)
+	if err != nil || local.Items["kimicode-plus.monitor"].CanApply {
+		t.Fatalf("old local.8 must block independent Monitor update: %+v, %v", local, err)
 	}
 
 	midMgr := newMgr("0.2.24")
@@ -293,8 +303,8 @@ func TestServerVersionGateWithRealDiskPlugins(t *testing.T) {
 	if err != nil {
 		t.Fatalf("check updates at 0.2.24: %v", err)
 	}
-	if !stMid.Items["kimicode-plus.monitor"].CanApply {
-		t.Fatalf("core 0.2.24 must allow installing real monitor plugin: %+v", stMid.Items["kimicode-plus.monitor"])
+	if item := stMid.Items["kimicode-plus.monitor"]; item.CanApply || !strings.Contains(item.CannotApplyReason, "0.2.30") {
+		t.Fatalf("core 0.2.24 must block real monitor plugin requiring 0.2.30: %+v", item)
 	}
 	if stMid.Items["kimicode-plus.accounts"].CanApply {
 		t.Fatalf("core 0.2.24 must block real accounts plugin requiring 0.2.25: %+v", stMid.Items["kimicode-plus.accounts"])
@@ -315,9 +325,9 @@ func TestServerVersionGateWithRealDiskPlugins(t *testing.T) {
 		t.Fatalf("accounts block reason must cite 0.2.25: %q", stOld.Items["kimicode-plus.accounts"].CannotApplyReason)
 	}
 	if stOld.Items["kimicode-plus.monitor"].CanApply {
-		t.Fatalf("core 0.2.14 must block real monitor plugin requiring 0.2.23: %+v", stOld.Items["kimicode-plus.monitor"])
+		t.Fatalf("core 0.2.14 must block real monitor plugin requiring 0.2.30: %+v", stOld.Items["kimicode-plus.monitor"])
 	}
-	if !strings.Contains(stOld.Items["kimicode-plus.monitor"].CannotApplyReason, "0.2.23") {
-		t.Fatalf("monitor block reason on 0.2.14 must cite 0.2.23: %q", stOld.Items["kimicode-plus.monitor"].CannotApplyReason)
+	if !strings.Contains(stOld.Items["kimicode-plus.monitor"].CannotApplyReason, "0.2.30") {
+		t.Fatalf("monitor block reason on 0.2.14 must cite 0.2.30: %q", stOld.Items["kimicode-plus.monitor"].CannotApplyReason)
 	}
 }

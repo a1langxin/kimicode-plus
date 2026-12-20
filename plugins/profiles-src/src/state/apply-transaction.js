@@ -1,7 +1,7 @@
 import { normalizeLiveConfigSnapshot, errorText, isConflictError } from "../services/config.js";
 import { canonicalJSON, serializeRuleForApi } from "../model/rules.js";
 import { readTimeoutMs, formatTimeout } from "../model/timeout.js";
-import { buildAgentPoolSetPayload, buildAgentRulesSetPayload, resolvePoolTimeoutWrite, sameEffectivePoolEntries } from "../model/profile-diff.js";
+import { buildAgentPoolSetPayload, buildAgentRulesSetPayload, legacyProfileIssue, resolvePoolTimeoutWrite, sameEffectivePoolEntries } from "../model/profile-diff.js";
 
 function conflict(message) {
   return Object.assign(new Error(message), { status: 409 });
@@ -32,9 +32,11 @@ function domainFor(key, profile, preview, capture, run) {
     return {
       read: "agents.pool.get", write: "agents.pool.set",
       check(raw) {
-        if (!revision || raw?.revision !== revision) throw conflict("子代理模型池在预览后被修改，或缺少可核对的版本。");
+        const current = normalizeLiveConfigSnapshot(null, raw, null).pool;
+        const legacyIssue = legacyProfileIssue(profile, current);
+        if (legacyIssue) throw conflict(legacyIssue);
+        if (!revision || current.revision !== revision) throw conflict("子代理模型池在预览后被修改，或缺少可核对的版本。");
         if (!run.isRollback) {
-          const current = normalizeLiveConfigSnapshot(null, raw, null).pool;
           const touchesTimeout = Boolean(resolvePoolTimeoutWrite(profile.agentPool));
           const touchesSteps = Boolean(profile.agentPool?.maxSteps || profile.agentPool?.clearMaxSteps);
           capture.applyAgentPool = true;

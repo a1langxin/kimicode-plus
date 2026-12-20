@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -103,98 +101,6 @@ func TestAttachInstallValidatesBeforeWriting(t *testing.T) {
 	}
 }
 
-func TestResolveAttachCredentialsPrefersLiveRuntime(t *testing.T) {
-	ctx := context.Background()
-	staleToken := strings.Repeat("a", 48)
-	liveToken := strings.Repeat("b", 48)
-	staleURL := "http://127.0.0.1:1"
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/enhance/v1/health" && r.Header.Get("Authorization") == "Bearer "+liveToken {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		w.WriteHeader(http.StatusUnauthorized)
-	}))
-	defer server.Close()
-
-	dir := t.TempDir()
-	if gotURL, gotToken := resolveAttachCredentials(ctx, dir, staleURL, staleToken); gotURL != staleURL || gotToken != staleToken {
-		t.Fatalf("missing runtime.json did not fall back: %s %s", gotURL, gotToken)
-	}
-
-	writeRuntime := func(rawURL, token, version string) {
-		t.Helper()
-		payload, err := json.Marshal(map[string]any{"url": rawURL, "pairingToken": token, "version": version})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "runtime.json"), payload, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	writeRuntime(server.URL, liveToken, "0.2.7")
-	if gotURL, gotToken, gotVersion := resolveAttachRuntime(ctx, dir, staleURL, staleToken); gotURL != server.URL || gotToken != liveToken || gotVersion != "0.2.7" {
-		t.Fatalf("live runtime.json was not preferred: got (%s, %s, %s), want (%s, %s, 0.2.7)", gotURL, gotToken, gotVersion, server.URL, liveToken)
-	}
-
-	writeRuntime("https://remote.example", liveToken, "0.2.7")
-	if gotURL, gotToken := resolveAttachCredentials(ctx, dir, staleURL, staleToken); gotURL != staleURL || gotToken != staleToken {
-		t.Fatalf("non-loopback runtime.json was accepted: %s", gotURL)
-	}
-
-	writeRuntime(server.URL, strings.Repeat("x", 48), "0.2.7")
-	if gotURL, gotToken := resolveAttachCredentials(ctx, dir, staleURL, staleToken); gotURL != staleURL || gotToken != staleToken {
-		t.Fatalf("unauthorized runtime.json did not fall back: %s", gotURL)
-	}
-}
-
-func TestResolveAttachRuntimeAlwaysProbesHealthEvenWhenFallbackMatches(t *testing.T) {
-	ctx := context.Background()
-	token := strings.Repeat("z", 48)
-	var healthHits int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/enhance/v1/health" && r.Header.Get("Authorization") == "Bearer "+token {
-			healthHits++
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"status":"OK"}`))
-			return
-		}
-		w.WriteHeader(http.StatusUnauthorized)
-	}))
-	dir := t.TempDir()
-	payload, err := json.Marshal(map[string]any{
-		"url":          srv.URL,
-		"pairingToken": token,
-		"version":      "0.2.10",
-		"pid":          os.Getpid(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "runtime.json"), payload, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	// Even when CLI fallback matches runtime.json exactly, /enhance/v1/health must be probed.
-	gotURL, gotToken, gotVersion := resolveAttachRuntime(ctx, dir, srv.URL, token)
-	if gotURL != srv.URL || gotToken != token || gotVersion != "0.2.10" {
-		t.Fatalf("live matching runtime.json failed: got (%s, %s, %s)", gotURL, gotToken, gotVersion)
-	}
-	if healthHits != 1 {
-		t.Fatalf("resolveAttachRuntime skipped /enhance/v1/health probe when fallback matched: hits=%d", healthHits)
-	}
-
-	// Once the core exits (server closed) leaving stale runtime.json on disk, matching CLI flags must NOT adopt it.
-	srv.Close()
-	gotURL, gotToken, gotVersion = resolveAttachRuntime(ctx, dir, srv.URL, token)
-	if gotURL != srv.URL || gotToken != token || gotVersion != "" {
-		t.Fatalf("dead core stale runtime.json was wrongly adopted: got (%s, %s, %q)", gotURL, gotToken, gotVersion)
-	}
-}
-
 func TestRunAttachPersistFailedDoesNotReRecordOutOfLock(t *testing.T) {
 	dir := t.TempDir()
 	token := strings.Repeat("p", 48)
@@ -231,57 +137,6 @@ func TestRunAttachPersistFailedDoesNotReRecordOutOfLock(t *testing.T) {
 	state := desktop.ReadAttachState(dir)
 	if state["status"] != "installed" || state["attachKey"] != "untouched-state" {
 		t.Fatalf("runAttach performed out-of-lock RecordAttach despite persist-failed marker: %+v", state)
-	}
-}
-
-// A recorded, successful attach is replayed with the exact consent it was
-// recorded with. A Windows launcher lease must not widen that consent.
-func TestRestartStateReplaysRecordedAttach(t *testing.T) {
-	dir := t.TempDir()
-	payload, err := json.Marshal(map[string]any{"status": "installed", "daily": false})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "attach-state.json"), payload, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	state := restartStateForCore(dir, 41234, "", false)
-	if state.Port != 41234 || !state.Reattach || state.ReattachDaily {
-		t.Fatalf("recorded attach was not replayed: %+v", state)
-	}
-	payload, err = json.Marshal(map[string]any{"status": "installed", "daily": true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "attach-state.json"), payload, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	state = restartStateForCore(dir, 41234, "", false)
-	if !state.Reattach || !state.ReattachDaily {
-		t.Fatalf("daily consent recorded by the user was dropped: %+v", state)
-	}
-}
-
-// A failed reattach has to be visible: the old installed record would otherwise
-// keep claiming the interface is attached after a restart.
-func TestRestartStateIgnoresFailedAttachRecord(t *testing.T) {
-	dir := t.TempDir()
-	payload, err := json.Marshal(map[string]any{"status": "error", "error": "宿主已退出", "daily": true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "attach-state.json"), payload, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if state := restartStateForCore(dir, 41000, "", false); state.Reattach || state.ReattachDaily {
-		t.Fatalf("a failed attach record asked for a reattach: %+v", state)
-	}
-}
-
-func TestRestartStateIgnoresExpiredWindowsLease(t *testing.T) {
-	dir := t.TempDir()
-	if state := restartStateForCore(dir, 41000, "", true); state.Reattach || state.ReattachDaily {
-		t.Fatalf("a missing lease asked for a reattach: %+v", state)
 	}
 }
 

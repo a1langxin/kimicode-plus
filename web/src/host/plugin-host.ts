@@ -1004,85 +1004,59 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
     return state.pluginRevisions.get(id) === revision || state.pluginActivating?.get(id)?.revision === revision;
   }
 
+  async function fetchPluginAsset(id: string, path: string, revision: string, options?: { signal?: AbortSignal }) {
+    if (revision && !isLocalRevisionCurrent(id, revision)) throw makeRevisionMismatchError();
+    const base = '/plugins/' + encodeURIComponent(id) + '/assets/' + path.split('/').map(encodeURIComponent).join('/');
+    const parsed = parsePluginRevision(revision);
+    const url = parsed ? base + '?' + new URLSearchParams(parsed) : base;
+    const asset = options ? await coreGet(url, options) : await startupRead(signal => coreGet(url, { signal }));
+    options?.signal?.throwIfAborted();
+    if (state.removed || isStale()) throw makePluginDisabledError('插件已停用');
+    if (revision && (typeof asset?.version !== 'string' || typeof asset?.updatedAt !== 'string'
+      || !Array.isArray(asset?.capabilities) || pluginRevisionOf(asset) !== revision || !isLocalRevisionCurrent(id, revision))) {
+      throw makeRevisionMismatchError();
+    }
+    return asset;
+  }
+
   async function loadPluginAsset(id: string, entryPath: string, requiredExport = 'activate', revision = ''): Promise<any> {
     const key = id + '/' + entryPath + '/' + requiredExport + (revision ? '/' + revision : '');
-    if (revision && !isLocalRevisionCurrent(id, revision)) {
-      throw makeRevisionMismatchError();
-    }
+    if (revision && !isLocalRevisionCurrent(id, revision)) throw makeRevisionMismatchError();
     if (state.pluginAssets.has(key)) return state.pluginAssets.get(key);
-    let assetPath = '/plugins/' + encodeURIComponent(id) + '/assets/' + entryPath.split('/').map(encodeURIComponent).join('/');
-    if (revision) {
-      const parsed = parsePluginRevision(revision);
-      if (parsed) {
-        assetPath += '?version=' + encodeURIComponent(parsed.version)
-          + '&updatedAt=' + encodeURIComponent(parsed.updatedAt)
-          + '&capabilities=' + encodeURIComponent(parsed.capabilities);
-      }
-    }
-    const asset = await startupRead(signal => coreGet(assetPath, { signal }));
-    if (state.removed || isStale()) {
-      const disabledError: BridgeError = new Error('插件已停用');
-      disabledError.code = 'PLUGIN_DISABLED';
-      throw disabledError;
-    }
-    if (revision) {
-      const validMeta = typeof asset?.version === 'string'
-        && typeof asset?.updatedAt === 'string'
-        && Array.isArray(asset?.capabilities)
-        && pluginRevisionOf(asset) === revision;
-      if (!validMeta || !isLocalRevisionCurrent(id, revision)) {
-        throw makeRevisionMismatchError();
-      }
-    }
+    const asset = await fetchPluginAsset(id, entryPath, revision);
     const loaded = await module.loadPluginModule(asset?.source || '', requiredExport);
-    if (state.removed || isStale()) {
-      const disabledError: BridgeError = new Error('插件已停用');
-      disabledError.code = 'PLUGIN_DISABLED';
-      throw disabledError;
-    }
-    if (revision && !isLocalRevisionCurrent(id, revision)) {
-      throw makeRevisionMismatchError();
-    }
+    if (state.removed || isStale()) throw makePluginDisabledError('插件已停用');
+    if (revision && !isLocalRevisionCurrent(id, revision)) throw makeRevisionMismatchError();
     state.pluginAssets.set(key, loaded);
     return loaded;
   }
 
   async function loadPluginRawAsset(id: string, entryPath: string, revision = ''): Promise<string> {
     const key = id + '/' + entryPath + '/raw' + (revision ? '/' + revision : '');
-    if (revision && !isLocalRevisionCurrent(id, revision)) {
-      throw makeRevisionMismatchError();
-    }
+    if (revision && !isLocalRevisionCurrent(id, revision)) throw makeRevisionMismatchError();
     if (state.pluginAssets.has(key)) return state.pluginAssets.get(key);
-    let assetPath = '/plugins/' + encodeURIComponent(id) + '/assets/' + entryPath.split('/').map(encodeURIComponent).join('/');
-    if (revision) {
-      const parsed = parsePluginRevision(revision);
-      if (parsed) {
-        assetPath += '?version=' + encodeURIComponent(parsed.version)
-          + '&updatedAt=' + encodeURIComponent(parsed.updatedAt)
-          + '&capabilities=' + encodeURIComponent(parsed.capabilities);
-      }
-    }
-    const asset = await startupRead(signal => coreGet(assetPath, { signal }));
-    if (state.removed || isStale()) {
-      const disabledError: BridgeError = new Error('插件已停用');
-      disabledError.code = 'PLUGIN_DISABLED';
-      throw disabledError;
-    }
-    if (revision) {
-      const validMeta = typeof asset?.version === 'string'
-        && typeof asset?.updatedAt === 'string'
-        && Array.isArray(asset?.capabilities)
-        && pluginRevisionOf(asset) === revision;
-      if (!validMeta || !isLocalRevisionCurrent(id, revision)) {
-        throw makeRevisionMismatchError();
-      }
-    }
+    const asset = await fetchPluginAsset(id, entryPath, revision);
     const source = typeof asset?.source === 'string' ? asset.source : '';
-    if (!source.trim()) {
-      throw new Error('沙箱插件入口是空文件');
-    }
+    if (!source.trim()) throw new Error('沙箱插件入口是空文件');
     state.pluginAssets.set(key, source);
     return source;
+  }
+
+  async function loadPluginStaticAsset(id: string, path: string, options?: { signal?: AbortSignal }) {
+    options?.signal?.throwIfAborted();
+    if (state.removed || isStale()) throw makePluginDisabledError('插件已停用');
+    const revision = state.pluginRevisions.get(id) || state.pluginActivating?.get(id)?.revision;
+    if (!revision) throw makePluginDisabledError('插件已停用');
+    const key = `${id}/${path}/static/${revision}`;
+    const cached = state.pluginAssets.get(key);
+    if (cached) return cached;
+    const asset = await fetchPluginAsset(id, path, revision, options ?? {});
+    options?.signal?.throwIfAborted();
+    if (!isLocalRevisionCurrent(id, revision)) throw makeRevisionMismatchError();
+    if (typeof asset?.source !== 'string') throw new Error('插件静态资源内容无效');
+    const result = { source: asset.source, encoding: asset.encoding === 'base64' ? 'base64' : 'utf8' } as const;
+    state.pluginAssets.set(key, result);
+    return result;
   }
 
   async function syncPlugins(syncOpts?: { waitForActivationMs?: number }): Promise<void> {
@@ -1316,6 +1290,7 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostController {
           };
         })(),
         activeSession,
+        readAsset: loadPluginStaticAsset,
       });
     }
     const currentSession = activeSession();

@@ -18,7 +18,9 @@ import (
 	"strings"
 	"time"
 
+	"enhancedkimi/internal/pluginpackage"
 	"enhancedkimi/internal/plugins"
+	"enhancedkimi/internal/webassets"
 	bundledPlugins "enhancedkimi/plugins"
 )
 
@@ -143,263 +145,6 @@ func runPackage(args []string) error {
 
 // hostUIPackage holds the validated host UI enhancement payload and the catalog
 // metadata derived from it.
-type hostUIPackage struct {
-	version       string
-	minCore       string
-	archiveName   string
-	archiveBytes  []byte
-	archiveSHA256 string
-	contentDigest string
-	hostVersions  []string
-	publishedAt   string
-	releaseNotes  string
-}
-
-// requiredHostUIFiles and size limits mirror internal/desktop/host_ui.go so
-// packaging and release verification reject every bundle the client would reject.
-var requiredHostUIFiles = []string{"renderer.js", "provider_enhance.js", "host/enhancement.js", "host/enhancement.css"}
-
-const (
-	hostUIMaxArchiveBytes    = 32 << 20
-	hostUIMaxExtractedBytes  = 32 << 20
-	hostUIMaxSingleFileBytes = 16 << 20
-)
-
-func validateHostUIFiles(files map[string][]byte) error {
-	allowed := make(map[string]bool, len(requiredHostUIFiles))
-	for _, name := range requiredHostUIFiles {
-		allowed[name] = true
-	}
-	var total int64
-	for name, data := range files {
-		if !allowed[name] {
-			return fmt.Errorf("host UI package contains unauthorized file %s", name)
-		}
-		if len(data) == 0 {
-			return fmt.Errorf("host UI file %s must not be empty", name)
-		}
-		if int64(len(data)) > hostUIMaxSingleFileBytes {
-			return fmt.Errorf("host UI file %s exceeds %d byte limit", name, hostUIMaxSingleFileBytes)
-		}
-		total += int64(len(data))
-		if total > hostUIMaxExtractedBytes {
-			return fmt.Errorf("host UI total extracted size exceeds %d byte limit", hostUIMaxExtractedBytes)
-		}
-	}
-	for _, req := range requiredHostUIFiles {
-		if len(files[req]) == 0 {
-			return fmt.Errorf("host UI package is missing or empty: %s", req)
-		}
-	}
-	return nil
-}
-
-func unpackHostUIZipStrict(archiveBytes []byte) (map[string][]byte, error) {
-	if int64(len(archiveBytes)) > hostUIMaxArchiveBytes {
-		return nil, fmt.Errorf("host UI archive exceeds %d byte limit", hostUIMaxArchiveBytes)
-	}
-	zr, err := zip.NewReader(bytes.NewReader(archiveBytes), int64(len(archiveBytes)))
-	if err != nil {
-		return nil, err
-	}
-	allowed := make(map[string]bool, len(requiredHostUIFiles))
-	for _, name := range requiredHostUIFiles {
-		allowed[name] = true
-	}
-	files := make(map[string][]byte, len(requiredHostUIFiles))
-	var total int64
-	for _, zf := range zr.File {
-		if zf.FileInfo().IsDir() {
-			continue
-		}
-		if zf.Mode()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("host UI archive contains symlink %s", zf.Name)
-		}
-		rawName := strings.ReplaceAll(zf.Name, "\\", "/")
-		if strings.HasPrefix(rawName, "/") || strings.Contains(rawName, "\x00") {
-			return nil, fmt.Errorf("host UI archive contains illegal path %s", zf.Name)
-		}
-		for _, seg := range strings.Split(rawName, "/") {
-			if seg == ".." {
-				return nil, fmt.Errorf("host UI archive contains traversal path %s", zf.Name)
-			}
-		}
-		clean := filepath.ToSlash(filepath.Clean(rawName))
-		if strings.HasPrefix(clean, "/") || strings.HasPrefix(clean, "..") || !allowed[clean] {
-			return nil, fmt.Errorf("host UI archive contains unauthorized file %s", zf.Name)
-		}
-		if _, dup := files[clean]; dup {
-			return nil, fmt.Errorf("host UI archive contains duplicate file %s", clean)
-		}
-		rc, err := zf.Open()
-		if err != nil {
-			return nil, err
-		}
-		var buf bytes.Buffer
-		n, copyErr := buf.ReadFrom(&ioLimitedReader{r: rc, n: hostUIMaxSingleFileBytes + 1})
-		rc.Close()
-		if copyErr != nil {
-			return nil, copyErr
-		}
-		if n == 0 || n > hostUIMaxSingleFileBytes {
-			return nil, fmt.Errorf("host UI file %s is empty or exceeds single-file size limit", clean)
-		}
-		total += n
-		if total > hostUIMaxExtractedBytes {
-			return nil, fmt.Errorf("host UI archive exceeds extracted size limit")
-		}
-		files[clean] = buf.Bytes()
-	}
-	if err := validateHostUIFiles(files); err != nil {
-		return nil, err
-	}
-	return files, nil
-}
-
-type ioLimitedReader struct {
-	r interface{ Read([]byte) (int, error) }
-	n int64
-}
-
-func (l *ioLimitedReader) Read(p []byte) (int, error) {
-	if l.n <= 0 {
-		return 0, errors.New("size limit exceeded")
-	}
-	if int64(len(p)) > l.n {
-		p = p[:l.n]
-	}
-	n, err := l.r.Read(p)
-	l.n -= int64(n)
-	return n, err
-}
-
-func loadHostUIPackage(dir, version, minCore, notes, publishedAt string) (*hostUIPackage, error) {
-	dir = strings.TrimRight(dir, "/")
-	if version == "" {
-		return nil, errors.New("--host-ui-version is required with --host-ui-dir")
-	}
-	if !plugins.IsValidHostUIVersion(version) {
-		return nil, fmt.Errorf("invalid --host-ui-version %q", version)
-	}
-	minCore = strings.TrimSpace(minCore)
-	if minCore == "" {
-		return nil, errors.New("--host-ui-min-core is required with --host-ui-dir")
-	}
-	if !plugins.IsValidCoreVersion(minCore) {
-		return nil, fmt.Errorf("invalid --host-ui-min-core %q", minCore)
-	}
-	info, err := os.Stat(dir)
-	if err != nil || !info.IsDir() {
-		return nil, fmt.Errorf("--host-ui-dir %q is not a readable directory", dir)
-	}
-	files := make(map[string][]byte, len(requiredHostUIFiles))
-	for _, name := range requiredHostUIFiles {
-		data, readErr := os.ReadFile(filepath.Join(dir, filepath.FromSlash(name)))
-		if readErr != nil {
-			return nil, fmt.Errorf("host UI package is missing %s", name)
-		}
-		files[name] = data
-	}
-	if err := validateHostUIFiles(files); err != nil {
-		return nil, err
-	}
-	archive, err := buildDeterministicPluginZip(files)
-	if err != nil {
-		return nil, fmt.Errorf("zip host UI package: %w", err)
-	}
-	if int64(len(archive)) > hostUIMaxArchiveBytes {
-		return nil, fmt.Errorf("host UI archive exceeds %d byte limit", hostUIMaxArchiveBytes)
-	}
-	sum := sha256.Sum256(archive)
-	return &hostUIPackage{
-		version:       version,
-		minCore:       minCore,
-		archiveName:   fmt.Sprintf("host-ui-%s.zip", version),
-		archiveBytes:  archive,
-		archiveSHA256: hex.EncodeToString(sum[:]),
-		contentDigest: plugins.ContentDigest(files),
-		hostVersions:  []string{"1.*"},
-		publishedAt:   publishedAt,
-		releaseNotes:  notes,
-	}, nil
-}
-
-// loadPreservedHostUIPackage verifies an existing signed plugins-manifest.json
-// and carries forward its validated hostUi entry and sibling zip archive so
-// plugin-only releases never drop an already-published host-ui bundle.
-func loadPreservedHostUIPackage(manifestPath string, keys map[string]ed25519.PublicKey) (*hostUIPackage, error) {
-	raw, err := os.ReadFile(manifestPath)
-	if err != nil {
-		return nil, fmt.Errorf("read --preserve-host-ui-from %q: %w", manifestPath, err)
-	}
-	catalog, err := plugins.VerifySignedPluginManifest(raw, keys)
-	if err != nil {
-		return nil, fmt.Errorf("verify --preserve-host-ui-from %q: %w", manifestPath, err)
-	}
-	if catalog.HostUI == nil {
-		return nil, nil
-	}
-	entry := catalog.HostUI
-	archivePath := filepath.Join(filepath.Dir(manifestPath), entry.Archive)
-	archiveBytes, err := os.ReadFile(archivePath)
-	if err != nil {
-		return nil, fmt.Errorf("preserved host UI archive %s missing beside %s: %w", entry.Archive, manifestPath, err)
-	}
-	if int64(len(archiveBytes)) != entry.ArchiveBytes {
-		return nil, fmt.Errorf("preserved host UI archive %s size mismatch: got %d want %d", entry.Archive, len(archiveBytes), entry.ArchiveBytes)
-	}
-	sum := sha256.Sum256(archiveBytes)
-	if hex.EncodeToString(sum[:]) != entry.ArchiveSHA256 {
-		return nil, fmt.Errorf("preserved host UI archive %s sha256 mismatch", entry.Archive)
-	}
-	unpacked, err := unpackHostUIZipStrict(archiveBytes)
-	if err != nil {
-		return nil, fmt.Errorf("open preserved host UI archive %s: %w", entry.Archive, err)
-	}
-	if actual := plugins.ContentDigest(unpacked); actual != entry.ContentDigest {
-		return nil, fmt.Errorf("preserved host UI archive %s contentDigest mismatch", entry.Archive)
-	}
-	return &hostUIPackage{
-		version:       entry.Version,
-		minCore:       entry.MinCoreVersion,
-		archiveName:   entry.Archive,
-		archiveBytes:  archiveBytes,
-		archiveSHA256: entry.ArchiveSHA256,
-		contentDigest: entry.ContentDigest,
-		hostVersions:  append([]string(nil), entry.HostVersions...),
-		publishedAt:   entry.PublishedAt,
-		releaseNotes:  entry.ReleaseNotes,
-	}, nil
-}
-
-// legacyV0214ManifestKeys freezes the exact plugin.json top-level fields that
-// v0.2.14 accepts under json.Decoder.DisallowUnknownFields().
-var legacyV0214ManifestKeys = map[string]bool{
-	"id":             true,
-	"name":           true,
-	"version":        true,
-	"apiVersion":     true,
-	"description":    true,
-	"author":         true,
-	"license":        true,
-	"hostVersions":   true,
-	"entry":          true,
-	"capabilities":   true,
-	"minCoreVersion": true,
-	"upstream":       true,
-}
-
-var legacyV0214EntryKeys = map[string]bool{
-	"renderer": true,
-	"settings": true,
-}
-
-var legacyV0214UpstreamKeys = map[string]bool{
-	"repo":    true,
-	"commit":  true,
-	"license": true,
-}
-
 func nestedObjectKeysAllowed(raw json.RawMessage, allowed map[string]bool) bool {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -506,6 +251,9 @@ func packagePlugins(
 		if err != nil {
 			return fmt.Errorf("zip plugin %s: %w", id, err)
 		}
+		if _, err := pluginpackage.UnpackZip(archiveBytes); err != nil {
+			return fmt.Errorf("validate plugin archive %s: %w", archiveName, err)
+		}
 		archivePath := filepath.Join(outDir, archiveName)
 		if err := os.WriteFile(archivePath, archiveBytes, 0o644); err != nil {
 			return err
@@ -549,7 +297,7 @@ func packagePlugins(
 		ExtendedPlugins: extendedEntries,
 	}
 	if hostUI != nil {
-		if int64(len(hostUI.archiveBytes)) > zipSizeLimit() {
+		if int64(len(hostUI.archiveBytes)) > pluginpackage.MaxArchiveBytes {
 			return fmt.Errorf("host UI archive %s exceeds the zip size limit", hostUI.archiveName)
 		}
 		if err := os.WriteFile(filepath.Join(outDir, hostUI.archiveName), hostUI.archiveBytes, 0o644); err != nil {
@@ -574,8 +322,6 @@ func packagePlugins(
 	manifestPath := filepath.Join(outDir, plugins.PluginManifestAssetName)
 	return os.WriteFile(manifestPath, signedBytes, 0o644)
 }
-
-func zipSizeLimit() int64 { return 24 << 20 }
 
 func buildDeterministicPluginZip(files map[string][]byte) ([]byte, error) {
 	names := make([]string, 0, len(files))
@@ -675,62 +421,20 @@ func verifyReleaseDir(dir string, keys map[string]ed25519.PublicKey) error {
 		}
 	}
 	if catalog.HostUI != nil {
-		hostUI := catalog.HostUI
-		archivePath := filepath.Join(dir, hostUI.Archive)
-		archiveBytes, err := os.ReadFile(archivePath)
-		if err != nil {
-			return fmt.Errorf("missing host UI archive %s: %w", hostUI.Archive, err)
-		}
-		if int64(len(archiveBytes)) != hostUI.ArchiveBytes {
-			return fmt.Errorf("host UI archive %s byte size mismatch: got %d want %d", hostUI.Archive, len(archiveBytes), hostUI.ArchiveBytes)
-		}
-		sum := sha256.Sum256(archiveBytes)
-		if hex.EncodeToString(sum[:]) != hostUI.ArchiveSHA256 {
-			return fmt.Errorf("host UI archive %s sha256 mismatch", hostUI.Archive)
-		}
-		unpacked, err := unpackHostUIZipStrict(archiveBytes)
-		if err != nil {
-			return fmt.Errorf("host UI archive %s failed strict client unpack check: %w", hostUI.Archive, err)
-		}
-		if actual := plugins.ContentDigest(unpacked); actual != hostUI.ContentDigest {
-			return fmt.Errorf("host UI archive %s contentDigest mismatch: got %s want %s", hostUI.Archive, actual, hostUI.ContentDigest)
-		}
+		_, err := verifiedHostUIArchive(dir, catalog.HostUI)
+		return err
 	}
 	return nil
 }
 
 func isAtMostV0214(version string) bool {
-	trimmed := strings.TrimPrefix(strings.TrimSpace(version), "v")
-	if idx := strings.IndexAny(trimmed, "-+"); idx >= 0 {
-		trimmed = trimmed[:idx]
-	}
-	parts := strings.Split(trimmed, ".")
-	if len(parts) != 3 {
-		return false
-	}
-	var nums [3]int
-	for i, part := range parts {
-		n := 0
-		for _, ch := range part {
-			if ch < '0' || ch > '9' {
-				return false
-			}
-			n = n*10 + int(ch-'0')
-		}
-		nums[i] = n
-	}
-	if nums[0] != 0 {
-		return nums[0] < 0
-	}
-	if nums[1] != 2 {
-		return nums[1] < 2
-	}
-	return nums[2] <= 14
+	cmp, valid := webassets.CompareCoreSemver(version, "0.2.14")
+	return valid && cmp <= 0
 }
 
 func verifyCatalogArchive(dir, archive string, archiveBytes int64, archiveSHA256, contentDigest string) (map[string][]byte, error) {
 	archivePath := filepath.Join(dir, archive)
-	data, err := os.ReadFile(archivePath)
+	data, err := pluginpackage.ReadArchiveFile(archivePath)
 	if err != nil {
 		return nil, fmt.Errorf("missing archive %s: %w", archive, err)
 	}
@@ -752,26 +456,5 @@ func verifyCatalogArchive(dir, archive string, archiveBytes int64, archiveSHA256
 }
 
 func unpackZipBytes(data []byte) (map[string][]byte, error) {
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-	if err != nil {
-		return nil, err
-	}
-	unpacked := make(map[string][]byte, len(zr.File))
-	for _, f := range zr.File {
-		if f.FileInfo().IsDir() {
-			continue
-		}
-		rc, err := f.Open()
-		if err != nil {
-			return nil, err
-		}
-		var b bytes.Buffer
-		_, copyErr := b.ReadFrom(rc)
-		rc.Close()
-		if copyErr != nil {
-			return nil, copyErr
-		}
-		unpacked[f.Name] = b.Bytes()
-	}
-	return unpacked, nil
+	return pluginpackage.UnpackZip(data)
 }

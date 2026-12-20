@@ -14,7 +14,7 @@ WEB = SRC / 'web'
 WORK = SRC / 'work'
 PLUGINS = SRC.parent / 'kimi++增强插件'
 VERSION = (SRC / 'VERSION').read_text(encoding='utf-8').strip()
-LOCAL_VERSION = re.compile(r'\d+\.\d+\.\d+\+local\.\d+')
+LOCAL_VERSION = re.compile(r'(?<![\w.+-])[0-9]+\.[0-9]+\.[0-9]+(?:\+local\.[0-9]+)?(?![\w.+-])')
 BINARY = WORK / 'bin' / ('enhanced-kimi-windows-amd64.exe' if os.name == 'nt' else 'enhanced-kimi')
 
 
@@ -53,18 +53,19 @@ def isolated():
     saved = os.environ.copy()
     with tempfile.TemporaryDirectory(dir=WORK, prefix='run-') as tmp:
         try:
+            if shutil.which('go'):
+                caches = subprocess.check_output(
+                    ['go', 'env', '-json', 'GOCACHE', 'GOMODCACHE'], cwd=SRC,
+                    env={**saved, 'GOTOOLCHAIN': 'local', 'GOWORK': 'off'})
+                os.environ.update(json.loads(caches))
             root = Path(tmp)
             for key, name in {'HOME':'home', 'USERPROFILE':'home', 'KIMI_CODE_HOME':'kimi',
                               'APPDATA':'app', 'LOCALAPPDATA':'local', 'TMP':'tmp',
                               'TEMP':'tmp', 'TMPDIR':'tmp', 'GOTMPDIR':'tmp'}.items():
                 (root / name).mkdir(exist_ok=True)
                 os.environ[key] = str(root / name)
-            tools = SRC / '.tools/go/bin'
-            if tools.is_dir():
-                os.environ['PATH'] = str(tools) + os.pathsep + saved['PATH']
             os.environ.update(GOENV='off', GOWORK='off', GOTOOLCHAIN='local', GOTELEMETRY='off',
-                              GOPATH=str(WORK / 'gopath'), GOCACHE=str(WORK / 'build'),
-                              GOMODCACHE=str(WORK / 'mod'), GOMAXPROCS='4', CGO_ENABLED='0', PYTHONUTF8='1',
+                              GOMAXPROCS='4', CGO_ENABLED='0', PYTHONUTF8='1',
                               PYTHONOPTIMIZE='0', PYTHONDONTWRITEBYTECODE='1',
                               npm_config_cache=str(WORK / 'npm'), npm_config_audit='false',
                               npm_config_fund='false', EKD_DISABLE_OS_KEYCHAIN='1',
@@ -121,7 +122,7 @@ def web_build():
     key += digest(inputs)
     stamp = WORK / 'web-inputs'
     def outputs():
-        return digest([SRC / 'internal/desktop/assets/renderer.js',
+        return digest([SRC / 'internal/desktop/assets/renderer.js', SRC / 'internal/desktop/assets/provider_enhance.js',
                        *(SRC / 'internal/webassets/dist').rglob('*'),
                        *(WEB / 'dist-host').rglob('*'), *(WEB / 'dist-sdk').rglob('*')])
     if stamp.is_file() and stamp.read_text() == key + outputs():

@@ -85,11 +85,7 @@ func decodeAgentRules(raw json.RawMessage) ([]map[string]any, bool, error) {
 }
 
 func (s *NativeService) agentsRulesGet(ctx context.Context) (any, error) {
-	raw, err := s.kap.Request(ctx, http.MethodGet, "/config", nil)
-	if err != nil {
-		return nil, err
-	}
-	root, err := agentConfigRoot(raw)
+	root, err := s.readAgentConfigRoot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -195,28 +191,14 @@ func orderedJSONObjectRaw(order []preservedField, updates map[string]json.RawMes
 	var out bytes.Buffer
 	out.WriteByte('{')
 	comma := false
-	write := func(key string, value json.RawMessage) {
-		if value == nil {
-			return
-		}
-		if comma {
-			out.WriteByte(',')
-		}
-		comma = true
-		encoded, _ := json.Marshal(key)
-		out.Write(encoded)
-		out.WriteByte(':')
-		out.Write(value)
-	}
 	for _, field := range order {
-		if _, updated := updates[field.Key]; updated {
-			continue
+		if _, updated := updates[field.Key]; !updated && field.Value != nil {
+			writeRawJSONField(&out, &comma, field.Key, field.Value)
 		}
-		write(field.Key, field.Value)
 	}
 	for _, key := range []string{"rules", "dangerous_command_guard"} {
 		if value, ok := updates[key]; ok && value != nil {
-			write(key, value)
+			writeRawJSONField(&out, &comma, key, value)
 		}
 	}
 	out.WriteByte('}')
@@ -235,11 +217,7 @@ func (s *NativeService) agentsRulesSet(ctx context.Context, input map[string]any
 	defer unlock()
 
 	s.invalidateOfficialConfigCache()
-	raw, err := s.kap.Request(ctx, http.MethodGet, "/config", nil)
-	if err != nil {
-		return nil, err
-	}
-	root, err := agentConfigRoot(raw)
+	root, err := s.readAgentConfigRoot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -259,11 +237,7 @@ func (s *NativeService) agentsRulesSet(ctx context.Context, input map[string]any
 	}
 	s.invalidateOfficialConfigCache()
 
-	after, err := s.kap.Request(ctx, http.MethodGet, "/config", nil)
-	if err != nil {
-		return nil, fmt.Errorf("已提交，无法读回核对：%w", err)
-	}
-	afterRoot, err := agentConfigRoot(after)
+	afterRoot, err := s.readAgentConfigRoot(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("已提交，无法读回核对：%w", err)
 	}

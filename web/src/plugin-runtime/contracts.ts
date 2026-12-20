@@ -1,3 +1,6 @@
+import { isElementHidden } from "./dom-visibility.js";
+export { findChatHeaderTail } from "./dom-visibility.js";
+
 export type ContractProbeStatus = "available" | "disabled" | "untested";
 
 export type OfficialSettingsTabKey =
@@ -280,12 +283,6 @@ export function findSettingsDialogParts(document: Document): SettingsDialogParts
   return { dialog, tabList, body, officialTabs };
 }
 
-export function findChatHeaderTail(document: Document): Element | null {
-  const nested = document.querySelector("header.chat-header .ch-tail") ?? document.querySelector(".ch .ch-tail");
-  if (nested) return nested;
-  return document.querySelector(".ch-tail");
-}
-
 export function findOfficialSettingsTab(document: Document, key: OfficialSettingsTabKey): Element | null {
   const parts = findSettingsDialogParts(document);
   if (!parts) return null;
@@ -315,27 +312,6 @@ function isInjectedSettingsNode(element: Element): boolean {
     return true;
   }
   return Boolean(element.closest(`[${OFFICIAL_SECTION_ATTRIBUTE}], .${SETTINGS_MOUNT_CLASS}`));
-}
-
-function isElementHidden(element: Element, stopAt?: Element | null): boolean {
-  let current: Element | null = element;
-  while (current && current !== stopAt) {
-    if ((current as HTMLElement).hidden || current.hasAttribute("hidden")) return true;
-    const inlineDisplay = (current as HTMLElement).style?.display;
-    if (inlineDisplay === "none") return true;
-    const styleAttr = current.getAttribute("style");
-    if (styleAttr && /(?:^|;)\s*display\s*:\s*none\b/i.test(styleAttr)) return true;
-    const view = current.ownerDocument?.defaultView;
-    if (view && typeof view.getComputedStyle === "function") {
-      try {
-        if (view.getComputedStyle(current).display === "none") return true;
-      } catch {
-        // ignore synthetic document errors
-      }
-    }
-    current = current.parentElement;
-  }
-  return false;
 }
 
 function firstVisibleCandidate(container: Element, selectors: readonly string[]): Element | null {

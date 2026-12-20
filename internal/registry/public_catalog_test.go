@@ -39,7 +39,7 @@ func TestPublicCatalogCacheFailureAndImport(t *testing.T) {
 		w.Write(raw)
 	}))
 	defer host.Close()
-	client := &http.Client{Timeout: time.Second, CheckRedirect: catalogHTTPClient().CheckRedirect}
+	client := &http.Client{Timeout: time.Second, CheckRedirect: catalogHTTPClient("models.dev").CheckRedirect}
 	s, _ := newTestService(t)
 	ctx := context.Background()
 	first, err := s.refreshCatalog(ctx, client, host.URL)
@@ -145,7 +145,7 @@ func TestPublicCatalogRedirectAndMalformedBody(t *testing.T) {
 	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, target.URL, 302) }))
 	defer host.Close()
 	s, _ := newTestService(t)
-	client := &http.Client{Timeout: time.Second, CheckRedirect: catalogHTTPClient().CheckRedirect}
+	client := &http.Client{Timeout: time.Second, CheckRedirect: catalogHTTPClient("models.dev").CheckRedirect}
 	if _, err := s.refreshCatalog(context.Background(), client, host.URL); err == nil || targetHit {
 		t.Fatal("redirect escaped fixed source")
 	}

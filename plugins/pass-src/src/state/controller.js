@@ -1,16 +1,17 @@
 import { requestApprove } from '../services/approvals.js';
 import { probeGuardCAS, readSharedRevocation, persistSharedRevocation, removeSharedRevocation } from '../services/revocations.js';
 import { DURATION_OPTIONS, DEFAULT_DURATION_MINUTES, PRESETS, PRESET_ORDER, sanitizeCustomPrefixes, compilePassRules, MAX_CUSTOM_INPUT_BYTES } from '../model/policy.js';
-import { normalizePath, isAbsolutePath, isRootPath } from '../model/path.js';
+import { normalizePath, isAbsolutePath, isRootPath, isWindowsPath } from '../model/path.js';
 import { evaluateApproval, extractCandidatePaths, extractPendingApprovals } from '../model/approval.js';
 import { errorText, firstNonEmptyString, firstNonEmptyRawString, utf8ByteLength } from '../model/text.js';
 import { SAFETY_POLL_MS, formatClock } from './expiry.js';
 import { readRevocationTombstones, persistRevocationTombstone } from './revocation.js';
-import { PASS_STORAGE_PREFIX, passGuardStorageKey, STORAGE_AUDIT_LOG, STORAGE_FORM_PREFS, MAX_AUDIT_ENTRIES, isActiveGuard, normalizeStoredPass, serializePass, normalizeAuditList, revokeGuard, updateGuard } from '../services/guard-store.js';
+import { PASS_STORAGE_PREFIX, passGuardStorageKey, STORAGE_AUDIT_LOG, STORAGE_FORM_PREFS, isActiveGuard, normalizeStoredPass, serializePass, normalizeAuditList, revokeGuard, updateGuard } from '../services/guard-store.js';
 import { STYLE_ATTR, STYLE_VALUE, applyThemeToElement, createStyleRegistry } from '../ui/dom.js';
 import { KEY_ICON_PATH } from '../ui/icons.js';
 import { createToolbar } from '../ui/toolbar.js';
 import { createPanel } from '../ui/panel.js';
+import { appendAuditRecord } from "./audit-log.js";
 const PLUGIN_ID = "kimicode-plus.pass";
 const COMMAND_OPEN = "kimicode-plus.pass.open";
 const COMMAND_REVOKE = "kimicode-plus.pass.revoke";
@@ -81,6 +82,10 @@ async function activate(ctx) {
       customText: "",
     },
   };
+
+  function refreshCustomCheck(cwd = sessionMetaCache.get(state.currentSessionId)?.cwd || "") {
+    state.form.customCheck = sanitizeCustomPrefixes(state.form.customText, cwd ? { windows: isWindowsPath(cwd) } : {});
+  }
 
   function trackCleanup(handle) {
     if (handle) cleanupHandles.push(handle);
@@ -249,22 +254,7 @@ async function activate(ctx) {
   }
 
   function appendAudit(entry) {
-    const record = {
-      id: `aud-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      at: Date.now(),
-      sessionId: entry.sessionId || "",
-      sessionTitle: entry.sessionTitle || "",
-      interactionId: entry.interactionId || "",
-      outcome: entry.outcome || "blocked",
-      toolName: entry.toolName || "",
-      command: entry.command || "",
-      targetCwd: entry.targetCwd || "",
-      rule: entry.rule || "",
-      code: entry.code || "",
-      reason: entry.reason || "",
-    };
-    state.auditLog = [record, ...state.auditLog].slice(0, MAX_AUDIT_ENTRIES);
-    while (utf8ByteLength(JSON.stringify(state.auditLog)) > 28 * 1024) state.auditLog.pop();
+    state.auditLog = appendAuditRecord(state.auditLog, entry);
     persistAuditLog();
   }
 
@@ -417,6 +407,7 @@ async function activate(ctx) {
         updatedAt: Date.now(),
       };
       sessionMetaCache.set(sessionId, meta);
+      if (sessionId === state.currentSessionId) refreshCustomCheck(meta.cwd);
       if (seq === sessionMetaSeq && sessionId === state.currentSessionId) {
         state.loadingSession = false;
         state.sessionError = "";
@@ -462,6 +453,7 @@ async function activate(ctx) {
         updatedAt: Date.now(),
       };
       sessionMetaCache.set(sessionId, meta);
+      if (sessionId === state.currentSessionId) refreshCustomCheck(meta.cwd);
       if (meta.title && freshPass.sessionTitle !== meta.title) {
         freshPass.sessionTitle = meta.title;
       }
@@ -686,7 +678,7 @@ async function activate(ctx) {
 
     if (sessionId !== state.currentSessionId) return;
     const selectedPresets = PRESET_ORDER.filter(id => state.form.presets.has(id));
-    const customCheck = sanitizeCustomPrefixes(state.form.customText);
+    const customCheck = sanitizeCustomPrefixes(state.form.customText, { windows: isWindowsPath(cwd) });
     if (!selectedPresets.includes("readonly") && customCheck.valid.length === 0) {
       setNotice("请至少勾选一个安全预设规则，或填写至少一条合法的自定义安全前缀。", "warning");
       return;
@@ -826,6 +818,7 @@ async function activate(ctx) {
     const sid = getActiveSessionId();
     if (sid && sid !== state.currentSessionId) {
       state.currentSessionId = sid;
+      refreshCustomCheck();
     }
     panelHandle?.open?.();
     notifyAllUI();
@@ -839,6 +832,7 @@ async function activate(ctx) {
     const nextId = getActiveSessionId(event?.detail);
     if (nextId === state.currentSessionId) return;
     state.currentSessionId = nextId;
+    refreshCustomCheck();
     state.sessionError = "";
     state.notice = "";
     notifyAllUI();
@@ -870,7 +864,7 @@ async function activate(ctx) {
       state.form.durationMinutes = Number(savedPrefs.durationMinutes);
     }
     if (typeof savedPrefs?.customText === "string") state.form.customText = savedPrefs.customText;
-    state.form.customCheck = sanitizeCustomPrefixes(state.form.customText);
+    refreshCustomCheck();
 
     try {
       await restoreGuardPrefix(PASS_STORAGE_PREFIX);

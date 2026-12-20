@@ -1,8 +1,9 @@
 import { createIcon, el } from "./dom.js";
 import { COMMAND_CATEGORIES, CATEGORY_LABEL_MAP, VERIFICATION_CATEGORIES } from "../model/command-classify.js";
-import { formatExitLabel, formatVerdictBadgeText, buildSelectedCommandsScript } from "../model/export-format.js";
+import { formatExitLabel, formatVerdictBadgeText } from "../model/export-format.js";
 import { truncateLine, formatDateTime, formatDuration } from "../model/format.js";
-import { copyTextWithFallback, downloadMarkdownFile, makeCommandScriptFilename } from "../services/export.js";
+import { copyTextWithFallback } from "../services/export.js";
+import { mountCommandSelection } from "./command-selection.js";
 
 export function renderSummaryCards(stats) {
     const wrap = el("section", "");
@@ -93,7 +94,7 @@ export function renderCommandsTab(ledger, state, { ctx, showToast, render, loadO
 
     const guide = el("section", "ekl-workflow-guide");
     guide.appendChild(el("strong", "", "先筛选查看，再勾选要复用的命令"));
-    guide.appendChild(el("p", "", "筛选只改变显示。复制或下载会按原执行顺序汇总全部勾选的命令。"));
+    guide.appendChild(el("p", "", "筛选只改变显示。复制或下载会按原执行顺序汇总全部勾选的命令；含 Windows 命令或工作路径时仅导出纯文本复核。"));
     const reportLink = el("button", "", "需要结果、输出和自述对照？去「导出预览」生成核对报告 →");
     reportLink.type = "button";
     reportLink.addEventListener("click", () => {
@@ -140,97 +141,8 @@ export function renderCommandsTab(ledger, state, { ctx, showToast, render, loadO
     }
     toolbar.appendChild(verdictRow);
 
-    const selBar = el("div", "ekl-selection-bar");
-    const count = el("span", "ekl-num");
-    count.setAttribute("aria-live", "polite");
-    selBar.appendChild(count);
-
-    const selActions = el("div", "ekl-selection-actions");
-
-    const selectAllBtn = el("button", "ekl-btn ekl-btn--ghost ekl-btn--xs", "全选");
-    selectAllBtn.type = "button";
-    selectAllBtn.addEventListener("click", () => {
-      state.userTouchedSelection = true;
-      state.selectedCommandIds = new Set(ledger.commands.map(c => c.id));
-      updateSelection(true);
-    });
-    selActions.appendChild(selectAllBtn);
-
-    const selectRealOnlyBtn = el("button", "ekl-btn ekl-btn--ghost ekl-btn--xs", "只选实际跑过的命令");
-    selectRealOnlyBtn.type = "button";
-    selectRealOnlyBtn.title = "选中全部实际跑过的命令并取消口头说法勾选";
-    selectRealOnlyBtn.addEventListener("click", () => {
-      state.userTouchedSelection = true;
-      state.selectedCommandIds = new Set(ledger.commands.map(c => c.id));
-      state.selectedClaimIds.clear();
-      updateSelection(true);
-      showToast("已清除声明的勾选", "info");
-    });
-    selActions.appendChild(selectRealOnlyBtn);
-
-    const selectVerifBtn = el("button", "ekl-btn ekl-btn--ghost ekl-btn--xs", "仅选构建/测试");
-    selectVerifBtn.type = "button";
-    selectVerifBtn.addEventListener("click", () => {
-      state.userTouchedSelection = true;
-      state.selectedCommandIds = new Set(ledger.commands.filter(c => c.isVerification).map(c => c.id));
-      updateSelection(true);
-    });
-    selActions.appendChild(selectVerifBtn);
-
-    const clearSelBtn = el("button", "ekl-btn ekl-btn--ghost ekl-btn--xs", "清空");
-    clearSelBtn.type = "button";
-    clearSelBtn.addEventListener("click", () => {
-      state.userTouchedSelection = true;
-      state.selectedCommandIds.clear();
-      updateSelection(true);
-    });
-    selActions.appendChild(clearSelBtn);
-
-    selBar.appendChild(selActions);
-    toolbar.appendChild(selBar);
-
-    const batchActions = el("div", "ekl-batch-actions");
-    const copySelectedBtn = el("button", "ekl-btn ekl-btn--primary");
-    copySelectedBtn.type = "button";
-    copySelectedBtn.appendChild(createIcon("copy", 13));
-    const copyLabel = el("span");
-    copySelectedBtn.appendChild(copyLabel);
-    copySelectedBtn.addEventListener("click", async () => {
-      const selectedScript = buildSelectedCommandsScript(ledger.commands, state.selectedCommandIds);
-      if (!selectedScript) return;
-      const selectedCount = state.selectedCommandIds.size;
-      const res = await copyTextWithFallback(selectedScript, ctx);
-      showToast(res.ok ? `已按原顺序复制 ${selectedCount} 条命令` : "无法直接写入剪贴板，请下载 .sh 或逐条复制", res.ok ? "success" : "warning");
-    });
-    batchActions.appendChild(copySelectedBtn);
-
-    const downloadScriptBtn = el("button", "ekl-btn");
-    downloadScriptBtn.type = "button";
-    downloadScriptBtn.title = "仅汇总命令，不会自动执行；运行前请核对工作目录与命令状态";
-    downloadScriptBtn.appendChild(createIcon("download", 13));
-    downloadScriptBtn.appendChild(el("span", "", "下载已选命令 (.sh)"));
-    downloadScriptBtn.addEventListener("click", async () => {
-      const selectedScript = buildSelectedCommandsScript(ledger.commands, state.selectedCommandIds);
-      if (!selectedScript) return;
-      const filename = makeCommandScriptFilename(ledger.session.title);
-      const res = await downloadMarkdownFile(filename, selectedScript, ctx);
-      showToast(res.ok ? `已请求下载「${filename}」，脚本不会自动执行` : `导出不可用：${res.error}；可先点击「复制已选命令」`, res.ok ? "success" : "warning");
-    });
-    batchActions.appendChild(downloadScriptBtn);
-    batchActions.appendChild(el("span", "ekl-time", "含注释与状态 · 不自动执行"));
-    toolbar.appendChild(batchActions);
+    const updateSelection = mountCommandSelection(toolbar, ledger, state, commandList, { ctx, showToast, updateExportCount });
     content.toolbar.replaceChildren(toolbar);
-
-    function updateSelection(alignCheckboxes = false) {
-      const selected = state.selectedCommandIds.size;
-      count.textContent = `已勾选 ${selected} / ${ledger.commands.length} 条用于导出`;
-      copyLabel.textContent = `复制已选 ${selected} 条命令`;
-      copySelectedBtn.disabled = downloadScriptBtn.disabled = selected === 0;
-      updateExportCount();
-      if (alignCheckboxes) {
-        for (const [id, { checkbox }] of commandList.cards) checkbox.checked = state.selectedCommandIds.has(id);
-      }
-    }
 
     const filtered = ledger.commands.filter(cmd => {
       if (state.categoryFilter !== "all" && !cmd.categories.includes(state.categoryFilter)) return false;

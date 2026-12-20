@@ -424,6 +424,511 @@ function installSharedDOMObserver(MutationObserverCtor) {
   return controller;
 }
 
+function placeOfficialSection(
+  state,
+  panel,
+  key,
+  surface,
+  placement,
+  mountFn,
+  makeHostFn,
+  doc = document,
+) {
+  let entry = state.officialSections.get(key);
+  for (const extra of doc.querySelectorAll(`[data-ekd-official-section="${key}"]`)) {
+    if (!entry || extra !== entry.hostEl) extra.remove();
+  }
+  if (!entry) {
+    const hostEl = markSelfManaged(doc.createElement('div'));
+    hostEl.className = 'ekd-official-section';
+    hostEl.dataset.ekdOfficialSection = key;
+    const handle = mountFn(hostEl, surface, makeHostFn(() => {}));
+    entry = { key, surface, hostEl, handle };
+    state.officialSections.set(key, entry);
+  }
+  const { hostEl } = entry;
+  if (placement.kind === 'prepend') {
+    if (hostEl.parentElement !== panel || panel.firstElementChild !== hostEl) {
+      panel.insertBefore(hostEl, panel.firstChild);
+    }
+    return entry;
+  }
+  if (placement.kind === 'after' && placement.anchor && placement.anchor.parentElement && panel.contains(placement.anchor)) {
+    const container = placement.anchor.parentElement;
+    if (hostEl.parentElement !== container || placement.anchor.nextElementSibling !== hostEl) {
+      placement.anchor.after(hostEl);
+    }
+    return entry;
+  }
+  if (hostEl.parentElement !== panel || panel.lastElementChild !== hostEl) {
+    panel.append(hostEl);
+  }
+  return entry;
+}
+
+
+
+function createOfficialSettingsPlugins({ state, module, mount, makeHost, unmountHandle, ensure }) {
+  function clearOfficialPluginsTab(resetActive = true) {
+    if (state.officialPluginsSeg && state.officialPluginsSegClick) {
+      state.officialPluginsSeg.removeEventListener('click', state.officialPluginsSegClick, true);
+    }
+    if (state.officialPluginsSeg) {
+      state.officialPluginsSeg.removeAttribute('data-ekd-plugins-active');
+    }
+    if (state.officialPluginsPanel) {
+      state.officialPluginsPanel.classList.remove('ekd-plugins-active');
+      state.officialPluginsPanel.removeAttribute('data-ekd-plugins-segmented');
+    }
+    state.officialPluginsTabBtn?.remove();
+    state.officialPluginsPanel = null;
+    state.officialPluginsSeg = null;
+    state.officialPluginsTabBtn = null;
+    state.officialPluginsSegClick = null;
+    if (resetActive) state.officialPluginsTabActive = false;
+  }
+  function applyOfficialPluginsTabState(panelEl, seg, btn) {
+    const active = state.officialPluginsTabActive === true;
+    if (panelEl) {
+      const htmlPanel = panelEl;
+      if (htmlPanel.dataset.ekdPluginsSegmented !== 'true') htmlPanel.dataset.ekdPluginsSegmented = 'true';
+      if (panelEl.classList.contains('ekd-plugins-active') !== active) {
+        panelEl.classList.toggle('ekd-plugins-active', active);
+      }
+    }
+    if (seg) {
+      const hasAttr = seg.getAttribute('data-ekd-plugins-active') === 'true';
+      if (active && !hasAttr) seg.setAttribute('data-ekd-plugins-active', 'true');
+      else if (!active && hasAttr) seg.removeAttribute('data-ekd-plugins-active');
+    }
+    if (btn) {
+      if (btn.classList.contains('is-on') !== active) btn.classList.toggle('is-on', active);
+      if (btn.getAttribute('aria-selected') !== String(active)) btn.setAttribute('aria-selected', String(active));
+    }
+  }
+  function unmountOfficialSection(key) {
+    const entry = state.officialSections.get(key);
+    if (!entry) return;
+    state.officialSections.delete(key);
+    unmountHandle(entry.handle);
+    entry.hostEl.remove();
+  }
+  function unmountAllOfficialSections() {
+    clearOfficialPluginsTab(true);
+    for (const key of [...state.officialSections.keys()]) unmountOfficialSection(key);
+    for (const stale of document.querySelectorAll('[data-ekd-official-section], [data-ekd-plugins-tab]')) stale.remove();
+  }
+  function placeSection(
+    panelEl,
+    key,
+    surface,
+    placement,
+  ) {
+    return placeOfficialSection(state, panelEl, key, surface, placement, mount, makeHost, document);
+  }
+  function syncOfficialSettingsSections(evaluation) {
+    if (!state.settingsDialog || state.settingsActiveTab || evaluation.byId['dom.settings_dialog']?.status === 'disabled') {
+      unmountAllOfficialSections();
+      return;
+    }
+    const desired = new Set();
+    if (evaluation.byId['dom.settings_plugins']?.status !== 'disabled') {
+      const pluginsPanel = module.findOfficialSettingsPanel(document, 'plugins');
+      if (pluginsPanel) {
+        const officialDetailOpen = Boolean(pluginsPanel.querySelector('.plugin-details')) || module.hasActiveSettingsSubpage(pluginsPanel);
+        const seg = officialDetailOpen
+          ? null
+          : pluginsPanel.querySelector('.pp-toolbar [role="tablist"], .pp-toolbar .ui-seg');
+        const officialBtn = seg
+          ? seg.querySelector('button[role="tab"]:not([data-ekd-plugins-tab]), .ui-seg__item:not([data-ekd-plugins-tab])')
+          : null;
+        if (seg && officialBtn && state.officialPluginsTabPending) {
+          state.officialPluginsTabActive = true;
+          state.officialPluginsTabPending = false;
+        }
+        if (officialDetailOpen) {
+          clearOfficialPluginsTab(true);
+          const existingPlugins = state.officialSections.get('plugins');
+          if (existingPlugins && existingPlugins.hostEl.isConnected) {
+            desired.add('plugins');
+            existingPlugins.hostEl.hidden = true;
+            existingPlugins.hostEl.setAttribute('aria-hidden', 'true');
+          }
+        } else if (seg && officialBtn) {
+          if (state.officialPluginsSeg !== seg || !state.officialPluginsTabBtn?.isConnected) {
+            clearOfficialPluginsTab(false);
+            const btn = markSelfManaged(officialBtn.cloneNode(false));
+            btn.classList.remove('is-on');
+            btn.removeAttribute('disabled');
+            btn.dataset.ekdPluginsTab = 'true';
+            btn.setAttribute('role', 'tab');
+            btn.setAttribute('aria-selected', String(state.officialPluginsTabActive));
+            btn.textContent = 'KimiCode+';
+            btn.addEventListener('click', event => {
+              event.preventDefault();
+              event.stopPropagation();
+              const wasActive = state.officialPluginsTabActive === true;
+              state.officialPluginsTabActive = true;
+              applyOfficialPluginsTabState(pluginsPanel, seg, btn);
+              const existingPlugins = state.officialSections.get('plugins');
+              if (existingPlugins) {
+                existingPlugins.hostEl.hidden = false;
+                existingPlugins.hostEl.removeAttribute('aria-hidden');
+              }
+              if (wasActive) {
+                try {
+                  window.dispatchEvent(new CustomEvent('ekd:plugins-tab-reselect'));
+                } catch {}
+              }
+              ensure(true);
+            });
+            seg.append(btn);
+            const onSegClick = (event) => {
+              const clicked = (event.target)?.closest?.('button[role="tab"], .ui-seg__item');
+              if (!clicked || clicked.hasAttribute('data-ekd-plugins-tab')) return;
+              if (state.officialPluginsTabActive) {
+                state.officialPluginsTabActive = false;
+                applyOfficialPluginsTabState(pluginsPanel, seg, btn);
+                const existingPlugins = state.officialSections.get('plugins');
+                if (existingPlugins) {
+                  existingPlugins.hostEl.hidden = true;
+                  existingPlugins.hostEl.setAttribute('aria-hidden', 'true');
+                }
+                setTimeout(() => ensure(true), 20);
+              }
+            };
+            seg.addEventListener('click', onSegClick, true);
+            state.officialPluginsPanel = pluginsPanel;
+            state.officialPluginsSeg = seg;
+            state.officialPluginsTabBtn = btn;
+            state.officialPluginsSegClick = onSegClick;
+          }
+          applyOfficialPluginsTabState(pluginsPanel, seg, state.officialPluginsTabBtn);
+          if (state.officialPluginsTabActive) {
+            desired.add('plugins');
+            const entry = placeSection(pluginsPanel, 'plugins', 'settings-plugins', { kind: 'append' });
+            entry.hostEl.hidden = false;
+            entry.hostEl.removeAttribute('aria-hidden');
+          } else {
+            const existingPlugins = state.officialSections.get('plugins');
+            if (existingPlugins && pluginsPanel.contains(existingPlugins.hostEl) && existingPlugins.hostEl.isConnected) {
+              desired.add('plugins');
+              existingPlugins.hostEl.hidden = true;
+              existingPlugins.hostEl.setAttribute('aria-hidden', 'true');
+            }
+          }
+        } else {
+          clearOfficialPluginsTab(true);
+          desired.add('plugins');
+          const entry = placeSection(pluginsPanel, 'plugins', 'settings-plugins', { kind: 'append' });
+          entry.hostEl.hidden = false;
+          entry.hostEl.removeAttribute('aria-hidden');
+        }
+      } else {
+        clearOfficialPluginsTab(true);
+        const existingPlugins = state.officialSections.get('plugins');
+        if (existingPlugins && existingPlugins.hostEl.isConnected) {
+          desired.add('plugins');
+          existingPlugins.hostEl.hidden = true;
+          existingPlugins.hostEl.setAttribute('aria-hidden', 'true');
+        }
+      }
+    } else {
+      clearOfficialPluginsTab(true);
+    }
+    for (const key of [...state.officialSections.keys()]) {
+      if (!desired.has(key)) unmountOfficialSection(key);
+    }
+    for (const stale of document.querySelectorAll('[data-ekd-official-section]')) {
+      const key = (stale).dataset.ekdOfficialSection;
+      const active = key ? state.officialSections.get(key) : null;
+      if (!active || active.hostEl !== stale) stale.remove();
+    }
+  }
+
+  return { syncOfficialSettingsSections, unmountAllOfficialSections };
+}
+
+const UPDATE_SURFACE_STYLES = `
+    [data-ekd-update-pill].upd-pill{display:inline-flex;align-items:center;gap:4px;flex:none;height:24px;padding:0 9px;border:0;border-radius:9999px;font:500 11.5px/1 var(--font-ui,system-ui);white-space:nowrap;cursor:pointer;background:var(--color-warning,#d9822b);color:var(--color-text-on-accent,#fff);transition:filter 120ms ease;-webkit-app-region:no-drag}
+    [data-ekd-update-pill].upd-pill:hover{filter:brightness(1.08)}
+    [data-ekd-update-pill].upd-pill:focus-visible{outline:none;box-shadow:var(--p-focus-ring,0 0 0 2px color-mix(in srgb,var(--color-accent,#5b8def) 55%,transparent))}
+    [data-ekd-update-pill].upd-pill[data-state="downloading"]{background:var(--color-accent,#5b8def);color:var(--color-text-on-accent,#fff)}
+    [data-ekd-update-pill].upd-pill .upd-pill-icon-wrap{display:inline-flex;flex:none;align-items:center;justify-content:center}
+    [data-ekd-update-pill].upd-pill .upd-pill-icon{flex:none;color:currentColor}
+    [data-ekd-update-pill].upd-pill .upd-pill-text{font-variant-numeric:tabular-nums}
+    .custom-titlebar-safe>[data-ekd-update-pill].upd-pill{margin-left:auto;margin-right:8px}
+    .side.macos-desktop.history-nav .ch-tail:has(>[data-ekd-update-pill]){max-width:100%}
+    .side.macos-desktop .ch-tail [data-ekd-update-pill].upd-pill{width:24px;height:24px;padding:0;justify-content:center;gap:0}
+    .side.macos-desktop .ch-tail [data-ekd-update-pill].upd-pill .upd-pill-text{display:none}
+    @container sidebar-header (max-width: 210px){.ch-tail [data-ekd-update-pill].upd-pill{width:24px;height:24px;padding:0;justify-content:center;gap:0}.ch-tail [data-ekd-update-pill].upd-pill .upd-pill-text{display:none}}
+    @container (max-width: 520px){header.chat-header>[data-ekd-update-pill].upd-pill{width:24px;height:24px;padding:0;justify-content:center;gap:0}header.chat-header>[data-ekd-update-pill].upd-pill .upd-pill-text{display:none}}
+    .ekd-upd-pop{position:fixed;z-index:var(--ekdp-z-widget,9300);box-sizing:border-box;max-height:calc(100vh - 24px);overflow-y:auto;padding:16px;border:1px solid var(--color-line,rgba(128,128,128,.24));border-radius:14px;background:var(--color-surface-raised,var(--color-surface,var(--color-bg,light-dark(#fff,#222))));color:var(--color-text,light-dark(#1a1c20,#eee));font:12.5px/1.5 var(--font-ui,system-ui);box-shadow:0 16px 44px light-dark(rgba(15,23,42,.14),rgba(0,0,0,.42))}
+    .ekd-upd-head{display:flex;align-items:flex-start;gap:10px}
+    .ekd-upd-heading{display:flex;flex:1;min-width:0;flex-direction:column;gap:2px}
+    .ekd-upd-title{font-size:13.5px;font-weight:600;color:var(--color-text,light-dark(#1a1c20,#eee))}
+    .ekd-upd-meta{font-size:11.5px;color:var(--color-text-faint,light-dark(#6b7280,#8e8e93))}
+    .ekd-upd-close{flex:none;width:24px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--color-text-muted,var(--color-text-secondary,light-dark(#5c6370,#aaa)));font:16px/1 var(--font-ui,system-ui);cursor:pointer}
+    .ekd-upd-close:hover{background:var(--color-hover,rgba(128,128,128,.16));color:var(--color-text,light-dark(#1a1c20,#eee))}
+    .ekd-upd-body{display:flex;flex-direction:column;gap:10px;margin-top:10px}
+    .ekd-upd-message{margin:0;font-size:12px;color:var(--color-text-muted,var(--color-text-secondary,light-dark(#5c6370,#aaa)));word-break:break-word}
+    .ekd-upd-message.is-error{color:var(--color-danger,#c64b52)}
+    .ekd-upd-notes{margin:0;padding-top:10px;border-top:1px solid var(--color-line,rgba(128,128,128,.24))}
+    .ekd-upd-notes-body{margin:0;max-height:min(280px,38vh);overflow-y:auto;font:12px/1.6 var(--font-ui,system-ui);color:var(--color-text,light-dark(#1a1c20,#eee));scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--color-text-faint,#888) 38%,transparent) transparent}
+    .ekd-upd-notes-body::-webkit-scrollbar{width:6px}
+    .ekd-upd-notes-body::-webkit-scrollbar-track{background:transparent}
+    .ekd-upd-notes-body::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--color-text-faint,#888) 34%,transparent);border-radius:9999px}
+    .ekd-upd-list{margin:0;padding-left:16px;display:flex;flex-direction:column;gap:4px}
+    .ekd-upd-list li{margin:0}
+    .ekd-upd-h{margin:8px 0 4px;font-size:12px;font-weight:600;color:var(--color-text,light-dark(#1a1c20,#eee))}
+    .ekd-upd-h:first-child{margin-top:0}
+    .ekd-upd-p{margin:0 0 6px}
+    .ekd-upd-p:last-child{margin-bottom:0}
+    .ekd-upd-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--color-line,rgba(128,128,128,.2))}
+    .ekd-upd-links{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+    .ekd-upd-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;max-width:100%;margin-left:auto}
+    .ekd-upd-secondary{height:30px;padding:0 10px;border:1px solid var(--color-line,rgba(128,128,128,.28));border-radius:8px;background:transparent;color:var(--color-text,light-dark(#1a1c20,#eee));font:500 12px/1 var(--font-ui,system-ui);cursor:pointer;white-space:nowrap}
+    .ekd-upd-secondary:hover{background:var(--color-hover,rgba(128,128,128,.12))}
+    .ekd-upd-primary{height:30px;padding:0 12px;border:0;border-radius:8px;background:var(--color-accent,#2563eb);color:var(--color-text-on-accent,#fff);font:500 12px/1 var(--font-ui,system-ui);cursor:pointer;white-space:nowrap}
+    .ekd-upd-primary:hover{filter:brightness(1.08)}
+    .ekd-upd-primary:disabled{opacity:.6;cursor:default}
+    .ekd-upd-link{padding:0;border:0;background:transparent;color:var(--color-text-muted,var(--color-text-secondary,light-dark(#5c6370,#aaa)));font:11.5px/1.4 var(--font-ui,system-ui);cursor:pointer}
+    .ekd-upd-link:hover{color:var(--color-text,light-dark(#1a1c20,#eee));text-decoration:underline}
+    .ekd-upd-plugin-box{display:flex;flex-direction:column;gap:6px;padding-top:10px;border-top:1px solid var(--color-line,rgba(128,128,128,.24))}
+    .ekd-upd-plugin-box:first-child{padding-top:0;border-top:0}
+    .ekd-upd-plugin-list{display:flex;flex-direction:column;gap:6px;max-height:200px;overflow-y:auto}
+    .ekd-upd-plugin-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border:1px solid var(--color-line,rgba(128,128,128,.2));border-radius:8px;background:var(--color-hover,rgba(128,128,128,.06))}
+    .ekd-upd-plugin-permissions{font-size:11px;overflow-wrap:anywhere}
+    .ekd-upd-plugin-risk{display:flex;align-items:flex-start;gap:6px;font-size:11.5px}
+    .ekd-upd-plugin-copy{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 auto}
+    .ekd-upd-plugin-name{font-size:12px;font-weight:600;color:var(--color-text,light-dark(#1a1c20,#eee));overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .ekd-upd-plugin-ver{font-size:11px;color:var(--color-text-faint,light-dark(#6b7280,#8e8e93));font-variant-numeric:tabular-nums}
+    .ekd-upd-plugin-tag{flex:none;font-size:10.5px;font-weight:500;padding:2px 6px;border-radius:999px;background:color-mix(in srgb,var(--color-accent,#2563eb) 14%,transparent);color:var(--color-accent,#2563eb);white-space:nowrap}
+    .ekd-upd-plugin-tag.is-blocked{background:color-mix(in srgb,var(--color-warning,#b4761f) 15%,transparent);color:var(--color-warning,#b4761f)}
+`;
+
+function updatePillReference(target) {
+  if (!target.classList.contains('chat-header')) return null;
+  const direct = (selector) => Array.from(target.children).find(child => child.matches(selector));
+  const spacer = direct('.ch-spacer');
+  return spacer ? spacer.nextElementSibling : direct('.ch-session-info') ?? direct('.ch-toggles') ?? null;
+}
+
+function placeUpdatePill(target, pill, before) {
+  if (before === pill || (pill.parentElement === target && pill.nextElementSibling === before)) return;
+  if (typeof target.moveBefore === 'function' && target.isConnected && pill.isConnected) {
+    target.moveBefore(pill, before);
+  } else if (before) {
+    target.insertBefore(pill, before);
+  } else {
+    target.append(pill);
+  }
+}
+
+const FEATURE_NOTICE_ID = 'v0.2.30-browser-ext';
+const FEATURE_NOTICE_MIN_VERSION = '0.2.30';
+const FEATURE_NOTICE_DISMISS_KEY = 'ekd.featureNoticeDismissed';
+const PENDING_PLUGIN_FOCUS_KEY = 'ekd.pendingPluginFocus';
+const FEATURE_NOTICE_ICON = '<svg class="upd-pill-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"></path></svg>';
+function compareSemver(a, b) {
+  const parse = (raw) => {
+    const clean = String(raw || '').trim().replace(/^v/i, '').split(/[-+]/)[0] || '';
+    if (!clean) return null;
+    const parts = clean.split('.');
+    if (parts.length < 2) return null;
+    const nums = parts.slice(0, 3).map(part => Number.parseInt(part, 10));
+    if (nums.some(n => !Number.isFinite(n) || n < 0)) return null;
+    return [nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0];
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  if (!pa || !pb) return -1;
+  for (let i = 0; i < 3; i += 1) {
+    if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  }
+  return 0;
+}
+
+
+
+
+
+function createFeatureNotice(deps) {
+  let featureNoticeDismissedLocal = false;
+
+  function readFeatureNoticeDismissedSet() {
+    try {
+      const raw = window.localStorage.getItem(FEATURE_NOTICE_DISMISS_KEY);
+      if (!raw) return new Set();
+      if (raw === FEATURE_NOTICE_ID) return new Set([raw]);
+      const parsed = JSON.parse(raw);
+      return new Set(Array.isArray(parsed) ? parsed.filter((item) => typeof item === 'string' && Boolean(item)) : []);
+    } catch {
+      return new Set();
+    }
+  }
+  function featureNoticeDismissed() {
+    if (featureNoticeDismissedLocal) return true;
+    try {
+      if (window.sessionStorage.getItem(FEATURE_NOTICE_DISMISS_KEY) === FEATURE_NOTICE_ID) return true;
+    } catch {}
+    return readFeatureNoticeDismissedSet().has(FEATURE_NOTICE_ID);
+  }
+  function writeFeatureNoticeDismissed() {
+    featureNoticeDismissedLocal = true;
+    try {
+      const seen = readFeatureNoticeDismissedSet();
+      seen.add(FEATURE_NOTICE_ID);
+      window.localStorage.setItem(FEATURE_NOTICE_DISMISS_KEY, JSON.stringify([...seen]));
+      window.sessionStorage.setItem(FEATURE_NOTICE_DISMISS_KEY, FEATURE_NOTICE_ID);
+    } catch {}
+    try {
+      if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('ekd:feature-notice-seen'));
+      }
+    } catch {}
+  }
+  function featureNoticeVisible(version) {
+    return compareSemver(version, FEATURE_NOTICE_MIN_VERSION) >= 0 && !featureNoticeDismissed();
+  }
+  const onFeatureNoticeSeen = () => {
+    if (featureNoticeDismissedLocal) return;
+    writeFeatureNoticeDismissed();
+    if (!deps.isPluginUpdateVisible()) deps.closePopoverIfIdle();
+    deps.onSeen();
+  };
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('ekd:feature-notice-seen', onFeatureNoticeSeen);
+  }
+  function renderPopover(version, ui) {
+    const dismiss = writeFeatureNoticeDismissed;
+    const fh = ui.el('div');
+    fh.className = 'ekd-upd-head';
+    const fHeading = ui.el('div');
+    fHeading.className = 'ekd-upd-heading';
+    const fTitle = ui.el('strong');
+    fTitle.className = 'ekd-upd-title';
+    fTitle.textContent = '新功能：浏览器扩展桥接';
+    const fMeta = ui.el('span');
+    fMeta.className = 'ekd-upd-meta';
+    fMeta.textContent = `KimiCode+ v${version || FEATURE_NOTICE_MIN_VERSION} · 仅本次更新提醒一次`;
+    fHeading.append(fTitle, fMeta);
+    const fClose = ui.el('button');
+    fClose.type = 'button';
+    fClose.className = 'ekd-upd-close';
+    fClose.setAttribute('aria-label', '关闭新功能提示');
+    fClose.textContent = '×';
+    fClose.addEventListener('click', event => {
+      event.preventDefault();
+      event.stopPropagation();
+      dismiss();
+      ui.closePopover();
+      ui.syncPill();
+    });
+    fh.append(fHeading, fClose);
+
+    const fBody = ui.el('div');
+    fBody.className = 'ekd-upd-body';
+    const fNotes = ui.el('div');
+    fNotes.className = 'ekd-upd-notes';
+    const fNotesBody = ui.el('div');
+    fNotesBody.className = 'ekd-upd-notes-body';
+    ui.appendNotes(fNotesBody, [
+        '- 把 Kimi Code 已配置的全部模型（或按需勾选部分模型）接入 Chrome / Edge 官方 Kimi 浏览器扩展，零重复录 Key。',
+        '- 网页划词默认保持官方，也可在开启弹窗里直接指定固定使用某个 Kimi Code 模型。',
+        '- 独立端口与仅限 agent-gw.kimi.com 的本机证书，与 KimiWork+ 零冲突共存；稍后也可随时在「设置 → KimiCode+」或「插件 → KimiCode+」找到入口。',
+      ].join('\n'),
+    );
+    fNotes.append(fNotesBody);
+    fBody.append(fNotes);
+
+    const fFoot = ui.el('div');
+    fFoot.className = 'ekd-upd-foot';
+    const fActions = ui.el('div');
+    fActions.className = 'ekd-upd-actions';
+    ui.appendAction(fActions, '知道了', 'ekd-upd-secondary', () => {
+      dismiss();
+      ui.closePopover();
+      ui.syncPill();
+    });
+    ui.appendAction(fActions, '去开启接入', 'ekd-upd-primary', () => {
+      dismiss();
+      ui.closePopover();
+      ui.syncPill();
+      try {
+        window.sessionStorage.setItem(PENDING_PLUGIN_FOCUS_KEY, 'kimicode-plus.browser-ext');
+      } catch {}
+      if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('ekd:focus-plugin', { detail: { id: 'kimicode-plus.browser-ext' } }));
+      }
+      void ui.openSettings('plugins-ekd');
+    });
+    fFoot.append(fActions);
+    ui.popover.append(fh, fBody, fFoot);
+    return;
+  }
+
+  return {
+    visible: featureNoticeVisible,
+    renderPopover,
+    dispose() {
+      if (typeof window.removeEventListener === 'function') {
+        window.removeEventListener('ekd:feature-notice-seen', onFeatureNoticeSeen);
+      }
+    },
+  };
+}
+
+function appendUpdateAction(node, text, className, onClick) {
+    const button = markSelfManaged(document.createElement('button'));
+    button.type = 'button';
+    button.className = className;
+    button.textContent = text;
+    button.addEventListener('click', event => {
+      event.preventDefault();
+      event.stopPropagation();
+      onClick();
+    });
+    node.append(button);
+    return button;
+  }
+function appendReleaseNotes(container, raw) {
+    const lines = String(raw || '').split(/\r?\n/);
+    let list = null;
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) {
+        list = null;
+        continue;
+      }
+      const bullet = /^[-*•]\s+(.+)$/.exec(line);
+      if (bullet) {
+        if (!list) {
+          list = markSelfManaged(document.createElement('ul'));
+          list.className = 'ekd-upd-list';
+          container.append(list);
+        }
+        const li = markSelfManaged(document.createElement('li'));
+        li.textContent = bullet[1] ?? '';
+        list.append(li);
+        continue;
+      }
+      list = null;
+      const heading = /^#{1,4}\s+(.+)$/.exec(line);
+      if (heading) {
+        const h = markSelfManaged(document.createElement('h5'));
+        h.className = 'ekd-upd-h';
+        h.textContent = heading[1] ?? '';
+        container.append(h);
+        continue;
+      }
+      const p = markSelfManaged(document.createElement('p'));
+      p.className = 'ekd-upd-p';
+      p.textContent = line;
+      container.append(p);
+    }
+  }
+
 const FAULT_IDENTITY_SYMBOL = Symbol.for('ekdp.faultIdentity');
 
 const SETTINGS_ICON = 'm12 3 2.5 5 5.5 1-4 4 .8 5.5L12 16l-4.8 2.5L8 13 4 9l5.5-1L12 3Z';
@@ -432,10 +937,7 @@ const ENTRY_ICONS = {
   split: 'M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z M12 4v16',
 };
 
-const UPDATE_DISMISS_KEY = 'ekd:update-dismissed';
-const UPDATE_VISIBLE_STATES = new Set(['available', 'downloading', 'verifying', 'restarting', 'rolled_back']);
 const UPDATE_ICON = '<svg class="upd-pill-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"></path><path d="m7 10 5 5 5-5"></path><path d="M5 20h14"></path></svg>';
-
 const NATIVE_RENDERER_STYLES = `
     /* light-dark() resolves from the element's color-scheme property, not from
        the host's data attribute. A standalone window is about:blank, so nothing
@@ -511,59 +1013,7 @@ const NATIVE_RENDERER_STYLES = `
     .ekd-picker-list strong,.ekd-picker-list small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .ekd-picker-list small{margin-top:2px;color:var(--color-text-secondary,#aaa);font-size:11px}
     .ekd-picker-foot,.ekd-picker-empty{margin:10px 18px 16px;color:var(--color-text-secondary,#aaa);font-size:11px}
-    .ch-tail .upd-pill{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 9px;border:0;border-radius:9999px;font:500 11.5px/1 var(--font-ui,system-ui);white-space:nowrap;cursor:pointer;background:var(--color-warning,#d9822b);color:var(--color-text-on-accent,#fff);transition:filter 120ms ease;-webkit-app-region:no-drag}
-    .ch-tail .upd-pill:hover{filter:brightness(1.08)}
-    .ch-tail .upd-pill:focus-visible{outline:none;box-shadow:var(--p-focus-ring,0 0 0 2px color-mix(in srgb,var(--color-accent,#5b8def) 55%,transparent))}
-    .ch-tail .upd-pill[data-state="downloading"],.ch-tail .upd-pill[data-state="verifying"],.ch-tail .upd-pill[data-state="restarting"]{background:var(--color-accent,#5b8def);color:var(--color-text-on-accent,#fff)}
-    .ch-tail .upd-pill[data-state="rolled_back"]{background:var(--color-danger,#c64b52);color:var(--color-text-on-accent,#fff)}
-    .ch-tail .upd-pill .upd-pill-icon-wrap{display:inline-flex;flex:none;align-items:center;justify-content:center}
-    .ch-tail .upd-pill .upd-pill-icon{flex:none;color:currentColor}
-    .ch-tail .upd-pill .upd-pill-text{font-variant-numeric:tabular-nums}
-    .ekd-upd-pop{position:fixed;z-index:var(--ekdp-z-widget,9300);box-sizing:border-box;max-height:calc(100vh - 24px);overflow-y:auto;padding:16px;border:1px solid var(--color-line,rgba(128,128,128,.24));border-radius:14px;background:var(--color-surface-raised,var(--color-surface,var(--color-bg,light-dark(#fff,#222))));color:var(--color-text,light-dark(#1a1c20,#eee));font:12.5px/1.5 var(--font-ui,system-ui);box-shadow:0 16px 44px light-dark(rgba(15,23,42,.14),rgba(0,0,0,.42))}
-    .ekd-upd-head{display:flex;align-items:flex-start;gap:10px}
-    .ekd-upd-heading{display:flex;flex:1;min-width:0;flex-direction:column;gap:2px}
-    .ekd-upd-title{font-size:13.5px;font-weight:600;color:var(--color-text,light-dark(#1a1c20,#eee))}
-    .ekd-upd-meta{font-size:11.5px;color:var(--color-text-faint,light-dark(#6b7280,#8e8e93))}
-    .ekd-upd-close{flex:none;width:24px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--color-text-muted,var(--color-text-secondary,light-dark(#5c6370,#aaa)));font:16px/1 var(--font-ui,system-ui);cursor:pointer}
-    .ekd-upd-close:hover{background:var(--color-hover,rgba(128,128,128,.16));color:var(--color-text,light-dark(#1a1c20,#eee))}
-    .ekd-upd-body{display:flex;flex-direction:column;gap:10px;margin-top:10px}
-    .ekd-upd-message{margin:0;font-size:12px;color:var(--color-text-muted,var(--color-text-secondary,light-dark(#5c6370,#aaa)));word-break:break-word}
-    .ekd-upd-message.is-error{color:var(--color-danger,#c64b52)}
-    .ekd-upd-bar{height:4px;border-radius:9999px;background:color-mix(in srgb,var(--color-text-faint,#888) 22%,transparent);overflow:hidden}
-    .ekd-upd-bar>span{display:block;height:100%;border-radius:9999px;background:var(--color-accent,#5b8def);transition:width 200ms ease}
-    .ekd-upd-notes{margin:0;padding-top:10px;border-top:1px solid var(--color-line,rgba(128,128,128,.24))}
-    .ekd-upd-notes-title{margin:0 0 6px;font-size:11.5px;font-weight:500;color:var(--color-text-faint,light-dark(#6b7280,#8e8e93))}
-    .ekd-upd-notes-body{margin:0;max-height:min(280px,38vh);overflow-y:auto;font:12px/1.6 var(--font-ui,system-ui);color:var(--color-text,light-dark(#1a1c20,#eee));scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--color-text-faint,#888) 38%,transparent) transparent}
-    .ekd-upd-notes-body::-webkit-scrollbar{width:6px}
-    .ekd-upd-notes-body::-webkit-scrollbar-track{background:transparent}
-    .ekd-upd-notes-body::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--color-text-faint,#888) 34%,transparent);border-radius:9999px}
-    .ekd-upd-list{margin:0;padding-left:16px;display:flex;flex-direction:column;gap:4px}
-    .ekd-upd-list li{margin:0}
-    .ekd-upd-h{margin:8px 0 4px;font-size:12px;font-weight:600;color:var(--color-text,light-dark(#1a1c20,#eee))}
-    .ekd-upd-h:first-child{margin-top:0}
-    .ekd-upd-p{margin:0 0 6px}
-    .ekd-upd-p:last-child{margin-bottom:0}
-    .ekd-upd-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--color-line,rgba(128,128,128,.2))}
-    .ekd-upd-links{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-    .ekd-upd-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;max-width:100%;margin-left:auto}
-    .ekd-upd-secondary{height:30px;padding:0 10px;border:1px solid var(--color-line,rgba(128,128,128,.28));border-radius:8px;background:transparent;color:var(--color-text,light-dark(#1a1c20,#eee));font:500 12px/1 var(--font-ui,system-ui);cursor:pointer;white-space:nowrap}
-    .ekd-upd-secondary:hover{background:var(--color-hover,rgba(128,128,128,.12))}
-    .ekd-upd-primary{height:30px;padding:0 12px;border:0;border-radius:8px;background:var(--color-accent,#2563eb);color:var(--color-text-on-accent,#fff);font:500 12px/1 var(--font-ui,system-ui);cursor:pointer;white-space:nowrap}
-    .ekd-upd-primary:hover{filter:brightness(1.08)}
-    .ekd-upd-primary:disabled{opacity:.6;cursor:default}
-    .ekd-upd-link{padding:0;border:0;background:transparent;color:var(--color-text-muted,var(--color-text-secondary,light-dark(#5c6370,#aaa)));font:11.5px/1.4 var(--font-ui,system-ui);cursor:pointer}
-    .ekd-upd-link:hover{color:var(--color-text,light-dark(#1a1c20,#eee));text-decoration:underline}
-    .ekd-upd-plugin-box{display:flex;flex-direction:column;gap:6px;padding-top:10px;border-top:1px solid var(--color-line,rgba(128,128,128,.24))}
-    .ekd-upd-plugin-box:first-child{padding-top:0;border-top:0}
-    .ekd-upd-plugin-list{display:flex;flex-direction:column;gap:6px;max-height:200px;overflow-y:auto}
-    .ekd-upd-plugin-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border:1px solid var(--color-line,rgba(128,128,128,.2));border-radius:8px;background:var(--color-hover,rgba(128,128,128,.06))}
-    .ekd-upd-plugin-permissions{font-size:11px;overflow-wrap:anywhere}
-    .ekd-upd-plugin-risk{display:flex;align-items:flex-start;gap:6px;font-size:11.5px}
-    .ekd-upd-plugin-copy{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 auto}
-    .ekd-upd-plugin-name{font-size:12px;font-weight:600;color:var(--color-text,light-dark(#1a1c20,#eee));overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .ekd-upd-plugin-ver{font-size:11px;color:var(--color-text-faint,light-dark(#6b7280,#8e8e93));font-variant-numeric:tabular-nums}
-    .ekd-upd-plugin-tag{flex:none;font-size:10.5px;font-weight:500;padding:2px 6px;border-radius:999px;background:color-mix(in srgb,var(--color-accent,#2563eb) 14%,transparent);color:var(--color-accent,#2563eb);white-space:nowrap}
-    .ekd-upd-plugin-tag.is-blocked{background:color-mix(in srgb,var(--color-warning,#b4761f) 15%,transparent);color:var(--color-warning,#b4761f)}
+    ${UPDATE_SURFACE_STYLES}
     [data-ekdp-keepalive-collapsed="true"]{display:none!important}
     .wb-keepalive-probe{margin:6px 0;padding:4px 10px;border:1px solid var(--color-line,light-dark(#0002,#fff2));border-radius:8px;color:var(--color-text-muted,var(--color-text-secondary,light-dark(#5c6370,#aaa)));font-size:12px}
     .wb-keepalive-probe>summary{cursor:pointer;display:flex;align-items:center;gap:6px;user-select:none;list-style:none}
@@ -573,7 +1023,7 @@ const NATIVE_RENDERER_STYLES = `
 
 const STREAMING_CHAT_SELECTOR = '.chat-messages, .msg-list, .message-list, .a-msg, .u-turn';
 const THINKING_NODE_SELECTOR = '.think, [data-ekdp-thinking]';
-const HOST_STRUCTURE_SELECTOR = '.composer, .composer-card, .settings-dialog, .settings-region, [role="dialog"], .user-menu, .side, .side-footer, .pt-shell, .chat-header, .ch-tail, [data-ekd-official-section], .ekd-settings-mount';
+const HOST_STRUCTURE_SELECTOR = '.composer, .composer-card, .settings-dialog, .settings-region, [role="dialog"], .user-menu, .side, .side-footer, .pt-shell, .chat-header, .ch-tail, .custom-titlebar-safe, [data-ekd-official-section], .ekd-settings-mount';
 
 function nodeToElement(node) {
   if (!node) return null;
@@ -668,48 +1118,6 @@ function syncSessionHeader(
     state.sessionHeaderObserver = new ResizeObserverCtor(measure);
     state.sessionHeaderObserver.observe(header);
   }
-}
-
-function placeOfficialSection(
-  state,
-  panel,
-  key,
-  surface,
-  placement,
-  mountFn,
-  makeHostFn,
-  doc = document,
-) {
-  let entry = state.officialSections.get(key);
-  for (const extra of doc.querySelectorAll(`[data-ekd-official-section="${key}"]`)) {
-    if (!entry || extra !== entry.hostEl) extra.remove();
-  }
-  if (!entry) {
-    const hostEl = markSelfManaged(doc.createElement('div'));
-    hostEl.className = 'ekd-official-section';
-    hostEl.dataset.ekdOfficialSection = key;
-    const handle = mountFn(hostEl, surface, makeHostFn(() => {}));
-    entry = { key, surface, hostEl, handle };
-    state.officialSections.set(key, entry);
-  }
-  const { hostEl } = entry;
-  if (placement.kind === 'prepend') {
-    if (hostEl.parentElement !== panel || panel.firstElementChild !== hostEl) {
-      panel.insertBefore(hostEl, panel.firstChild);
-    }
-    return entry;
-  }
-  if (placement.kind === 'after' && placement.anchor && placement.anchor.parentElement && panel.contains(placement.anchor)) {
-    const container = placement.anchor.parentElement;
-    if (hostEl.parentElement !== container || placement.anchor.nextElementSibling !== hostEl) {
-      placement.anchor.after(hostEl);
-    }
-    return entry;
-  }
-  if (hostEl.parentElement !== panel || panel.lastElementChild !== hostEl) {
-    panel.append(hostEl);
-  }
-  return entry;
 }
 
 function acquireSidebarCollapse(
@@ -1403,176 +1811,9 @@ function createSlotEngine(deps) {
   }
 
   // --- Official settings dialog & sections ---------------------------------
-  function clearOfficialPluginsTab(resetActive = true) {
-    if (state.officialPluginsSeg && state.officialPluginsSegClick) {
-      state.officialPluginsSeg.removeEventListener('click', state.officialPluginsSegClick, true);
-    }
-    if (state.officialPluginsSeg) {
-      state.officialPluginsSeg.removeAttribute('data-ekd-plugins-active');
-    }
-    if (state.officialPluginsPanel) {
-      state.officialPluginsPanel.classList.remove('ekd-plugins-active');
-      state.officialPluginsPanel.removeAttribute('data-ekd-plugins-segmented');
-    }
-    state.officialPluginsTabBtn?.remove();
-    state.officialPluginsPanel = null;
-    state.officialPluginsSeg = null;
-    state.officialPluginsTabBtn = null;
-    state.officialPluginsSegClick = null;
-    if (resetActive) state.officialPluginsTabActive = false;
-  }
-  function applyOfficialPluginsTabState(panelEl, seg, btn) {
-    const active = state.officialPluginsTabActive === true;
-    if (panelEl) {
-      const htmlPanel = panelEl;
-      if (htmlPanel.dataset.ekdPluginsSegmented !== 'true') htmlPanel.dataset.ekdPluginsSegmented = 'true';
-      if (panelEl.classList.contains('ekd-plugins-active') !== active) {
-        panelEl.classList.toggle('ekd-plugins-active', active);
-      }
-    }
-    if (seg) {
-      const hasAttr = seg.getAttribute('data-ekd-plugins-active') === 'true';
-      if (active && !hasAttr) seg.setAttribute('data-ekd-plugins-active', 'true');
-      else if (!active && hasAttr) seg.removeAttribute('data-ekd-plugins-active');
-    }
-    if (btn) {
-      if (btn.classList.contains('is-on') !== active) btn.classList.toggle('is-on', active);
-      if (btn.getAttribute('aria-selected') !== String(active)) btn.setAttribute('aria-selected', String(active));
-    }
-  }
-  function unmountOfficialSection(key) {
-    const entry = state.officialSections.get(key);
-    if (!entry) return;
-    state.officialSections.delete(key);
-    unmountHandle(entry.handle);
-    entry.hostEl.remove();
-  }
-  function unmountAllOfficialSections() {
-    clearOfficialPluginsTab(true);
-    for (const key of [...state.officialSections.keys()]) unmountOfficialSection(key);
-    for (const stale of document.querySelectorAll('[data-ekd-official-section], [data-ekd-plugins-tab]')) stale.remove();
-  }
-  function placeSection(
-    panelEl,
-    key,
-    surface,
-    placement,
-  ) {
-    return placeOfficialSection(state, panelEl, key, surface, placement, mount, makeHost, document);
-  }
-  function syncOfficialSettingsSections(evaluation) {
-    if (!state.settingsDialog || state.settingsActiveTab || evaluation.byId['dom.settings_dialog']?.status === 'disabled') {
-      unmountAllOfficialSections();
-      return;
-    }
-    const desired = new Set();
-    if (evaluation.byId['dom.settings_plugins']?.status !== 'disabled') {
-      const pluginsPanel = module.findOfficialSettingsPanel(document, 'plugins');
-      if (pluginsPanel) {
-        const officialDetailOpen = Boolean(pluginsPanel.querySelector('.plugin-details')) || module.hasActiveSettingsSubpage(pluginsPanel);
-        const seg = officialDetailOpen
-          ? null
-          : pluginsPanel.querySelector('.pp-toolbar [role="tablist"], .pp-toolbar .ui-seg');
-        const officialBtn = seg
-          ? seg.querySelector('button[role="tab"]:not([data-ekd-plugins-tab]), .ui-seg__item:not([data-ekd-plugins-tab])')
-          : null;
-        if (seg && officialBtn && state.officialPluginsTabPending) {
-          state.officialPluginsTabActive = true;
-          state.officialPluginsTabPending = false;
-        }
-        if (officialDetailOpen) {
-          clearOfficialPluginsTab(true);
-          const existingPlugins = state.officialSections.get('plugins');
-          if (existingPlugins && existingPlugins.hostEl.isConnected) {
-            desired.add('plugins');
-            existingPlugins.hostEl.hidden = true;
-            existingPlugins.hostEl.setAttribute('aria-hidden', 'true');
-          }
-        } else if (seg && officialBtn) {
-          if (state.officialPluginsSeg !== seg || !state.officialPluginsTabBtn?.isConnected) {
-            clearOfficialPluginsTab(false);
-            const btn = markSelfManaged(officialBtn.cloneNode(false));
-            btn.classList.remove('is-on');
-            btn.removeAttribute('disabled');
-            btn.dataset.ekdPluginsTab = 'true';
-            btn.setAttribute('role', 'tab');
-            btn.setAttribute('aria-selected', String(state.officialPluginsTabActive));
-            btn.textContent = 'KimiCode+';
-            btn.addEventListener('click', event => {
-              event.preventDefault();
-              event.stopPropagation();
-              state.officialPluginsTabActive = true;
-              applyOfficialPluginsTabState(pluginsPanel, seg, btn);
-              const existingPlugins = state.officialSections.get('plugins');
-              if (existingPlugins) {
-                existingPlugins.hostEl.hidden = false;
-                existingPlugins.hostEl.removeAttribute('aria-hidden');
-              }
-              ensure(true);
-            });
-            seg.append(btn);
-            const onSegClick = (event) => {
-              const clicked = (event.target)?.closest?.('button[role="tab"], .ui-seg__item');
-              if (!clicked || clicked.hasAttribute('data-ekd-plugins-tab')) return;
-              if (state.officialPluginsTabActive) {
-                state.officialPluginsTabActive = false;
-                applyOfficialPluginsTabState(pluginsPanel, seg, btn);
-                const existingPlugins = state.officialSections.get('plugins');
-                if (existingPlugins) {
-                  existingPlugins.hostEl.hidden = true;
-                  existingPlugins.hostEl.setAttribute('aria-hidden', 'true');
-                }
-                setTimeout(() => ensure(true), 20);
-              }
-            };
-            seg.addEventListener('click', onSegClick, true);
-            state.officialPluginsPanel = pluginsPanel;
-            state.officialPluginsSeg = seg;
-            state.officialPluginsTabBtn = btn;
-            state.officialPluginsSegClick = onSegClick;
-          }
-          applyOfficialPluginsTabState(pluginsPanel, seg, state.officialPluginsTabBtn);
-          if (state.officialPluginsTabActive) {
-            desired.add('plugins');
-            const entry = placeSection(pluginsPanel, 'plugins', 'settings-plugins', { kind: 'append' });
-            entry.hostEl.hidden = false;
-            entry.hostEl.removeAttribute('aria-hidden');
-          } else {
-            const existingPlugins = state.officialSections.get('plugins');
-            if (existingPlugins && pluginsPanel.contains(existingPlugins.hostEl) && existingPlugins.hostEl.isConnected) {
-              desired.add('plugins');
-              existingPlugins.hostEl.hidden = true;
-              existingPlugins.hostEl.setAttribute('aria-hidden', 'true');
-            }
-          }
-        } else {
-          clearOfficialPluginsTab(true);
-          desired.add('plugins');
-          const entry = placeSection(pluginsPanel, 'plugins', 'settings-plugins', { kind: 'append' });
-          entry.hostEl.hidden = false;
-          entry.hostEl.removeAttribute('aria-hidden');
-        }
-      } else {
-        clearOfficialPluginsTab(true);
-        const existingPlugins = state.officialSections.get('plugins');
-        if (existingPlugins && existingPlugins.hostEl.isConnected) {
-          desired.add('plugins');
-          existingPlugins.hostEl.hidden = true;
-          existingPlugins.hostEl.setAttribute('aria-hidden', 'true');
-        }
-      }
-    } else {
-      clearOfficialPluginsTab(true);
-    }
-    for (const key of [...state.officialSections.keys()]) {
-      if (!desired.has(key)) unmountOfficialSection(key);
-    }
-    for (const stale of document.querySelectorAll('[data-ekd-official-section]')) {
-      const key = (stale).dataset.ekdOfficialSection;
-      const active = key ? state.officialSections.get(key) : null;
-      if (!active || active.hostEl !== stale) stale.remove();
-    }
-  }
+  const { syncOfficialSettingsSections, unmountAllOfficialSections } = createOfficialSettingsPlugins({
+    state, module, mount, makeHost, unmountHandle, ensure,
+  });
 
   async function refreshOfficialAuth() {
     if (state.officialAuthRefresh) return state.officialAuthRefresh;
@@ -1833,41 +2074,14 @@ function createSlotEngine(deps) {
     if (state.settingsActiveTab) markSettingsActive();
   }
 
-  // --- Update pill & popover -----------------------------------------------
+  // --- Plugin update pill & feature notice ---------------------------------
   const PLUGIN_UPDATE_DISMISS_KEY = 'ekd.pluginUpdateDismissed';
-
-  function dismissedVersions() {
-    try {
-      const raw = window.localStorage.getItem(UPDATE_DISMISS_KEY);
-      const parsed = raw ? JSON.parse(raw) : [];
-      return new Set(Array.isArray(parsed) ? parsed.filter((item) => typeof item === 'string' && Boolean(item)) : []);
-    } catch {
-      return new Set();
-    }
-  }
-  function readUpdateDismissed() {
-    let latest = '';
-    try {
-      latest = window.sessionStorage.getItem(UPDATE_DISMISS_KEY) || '';
-    } catch {}
-    return latest;
-  }
-  function writeUpdateDismissed(version) {
-    try {
-      const versions = dismissedVersions();
-      if (version) versions.add(version);
-      else versions.clear();
-      window.localStorage.setItem(UPDATE_DISMISS_KEY, JSON.stringify([...versions]));
-      if (version) window.sessionStorage.setItem(UPDATE_DISMISS_KEY, version);
-      else window.sessionStorage.removeItem(UPDATE_DISMISS_KEY);
-    } catch {}
-  }
-  function updateDismissed(status) {
-    const version = status?.latestVersion;
-    if (!version) return false;
-    if (readUpdateDismissed() === version) return true;
-    return dismissedVersions().has(version);
-  }
+  let featureNoticeVersion;
+  const featureNotice = createFeatureNotice({
+    isPluginUpdateVisible: pluginUpdateVisible,
+    onSeen: () => syncUpdatePill(),
+    closePopoverIfIdle: () => closeUpdatePopover(),
+  });
   function pluginUpdatesSignature(items) {
     return items
       .map(item => `${item.id}@${item.latestVersion}`)
@@ -1898,39 +2112,9 @@ function createSlotEngine(deps) {
   function applicablePluginUpdates() {
     return state.pluginUpdates.filter(item => item.canApply);
   }
-  function coreUpdateVisible(status) {
-    if (!status || !UPDATE_VISIBLE_STATES.has(status.state)) return false;
-    if (status.state !== 'available') return true;
-    return !updateDismissed(status);
-  }
   function pluginUpdateVisible() {
     if (state.pluginUpdateBusy) return true;
     return state.pluginUpdates.length > 0 && !pluginUpdatesDismissed(state.pluginUpdates);
-  }
-  function updatePercent(status) {
-    const total = Number(status?.totalBytes) || 0;
-    if (!total) return 0;
-    const done = Math.max(0, Number(status?.downloadedBytes) || 0);
-    return Math.max(0, Math.min(100, Math.round((done / total) * 100)));
-  }
-  function updatePillLabel(status) {
-    if (coreUpdateVisible(status)) {
-      switch (status?.state) {
-        case 'available': return '有新版本';
-        case 'downloading': return `更新中 ${updatePercent(status)}%`;
-        case 'verifying': return '正在更新…';
-        case 'restarting': return '正在重启…';
-        case 'rolled_back': return '更新已回滚';
-        default: return '有新版本';
-      }
-    }
-    if (state.pluginUpdateBusy) return '正在更新插件…';
-    const applicable = applicablePluginUpdates();
-    if (applicable.length > 0) return `${applicable.length} 个插件可更新`;
-    return '有插件新版本';
-  }
-  function updatePillVisible(status) {
-    return coreUpdateVisible(status) || pluginUpdateVisible();
   }
   function closeUpdatePopover() {
     if (state.updateOutside) {
@@ -1944,7 +2128,6 @@ function createSlotEngine(deps) {
     window.removeEventListener('resize', positionUpdatePopover);
     state.updatePopover?.remove();
     state.updatePopover = null;
-    state.updatePainted = null;
   }
   function positionUpdatePopover() {
     const popover = state.updatePopover;
@@ -1960,63 +2143,6 @@ function createSlotEngine(deps) {
     if (top + height > window.innerHeight - 12) top = Math.max(12, rect.top - height - 8);
     popover.style.left = `${Math.round(left)}px`;
     popover.style.top = `${Math.round(Math.max(12, top))}px`;
-  }
-  function appendUpdateAction(node, text, className, onClick) {
-    const button = markSelfManaged(document.createElement('button'));
-    button.type = 'button';
-    button.className = className;
-    button.textContent = text;
-    button.addEventListener('click', event => {
-      event.preventDefault();
-      event.stopPropagation();
-      onClick();
-    });
-    node.append(button);
-    return button;
-  }
-  function appendReleaseNotes(container, raw) {
-    const lines = String(raw || '').split(/\r?\n/);
-    let list = null;
-    for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (!line) {
-        list = null;
-        continue;
-      }
-      const bullet = /^[-*•]\s+(.+)$/.exec(line);
-      if (bullet) {
-        if (!list) {
-          list = markSelfManaged(document.createElement('ul'));
-          list.className = 'ekd-upd-list';
-          container.append(list);
-        }
-        const li = markSelfManaged(document.createElement('li'));
-        li.textContent = bullet[1] ?? '';
-        list.append(li);
-        continue;
-      }
-      list = null;
-      const heading = /^#{1,4}\s+(.+)$/.exec(line);
-      if (heading) {
-        const h = markSelfManaged(document.createElement('h5'));
-        h.className = 'ekd-upd-h';
-        h.textContent = heading[1] ?? '';
-        container.append(h);
-        continue;
-      }
-      const p = markSelfManaged(document.createElement('p'));
-      p.className = 'ekd-upd-p';
-      p.textContent = line;
-      container.append(p);
-    }
-  }
-  function openExternal(url) {
-    const safe = /^https?:\/\//i.test(String(url || '')) ? String(url) : '';
-    if (!safe) return;
-    void transport.request('host.openBrowser', { url: safe, mode: 'exec' })
-      .catch(() => {
-        if (typeof window.open === 'function') window.open(safe, '_blank', 'noopener,noreferrer');
-      });
   }
   async function runBatchPluginUpdates(confirmPrivileged) {
     if (state.pluginUpdateBusy || state.removed) return;
@@ -2059,62 +2185,34 @@ function createSlotEngine(deps) {
   }
   function paintUpdatePopover() {
     const popover = state.updatePopover;
-    const status = state.updateStatus;
     if (!popover) return;
-    const hasCore = coreUpdateVisible(status);
     const showPlugins = pluginUpdateVisible();
     const pluginsToShow = showPlugins ? state.pluginUpdates : [];
     const hasPlugins = showPlugins || Boolean(state.pluginUpdateError);
     const targets = pluginsToShow.filter(item => item.canBatch);
-    const pluginSig = JSON.stringify(pluginsToShow);
-    const previous = state.updatePainted;
-    const shape = [
-      hasCore && status ? [status.state, status.error || '', status.note || '', status.cannotApplyReason || '', status.releaseNotes || '', status.releaseUrl || '', status.latestVersion || '', status.canApply ? '1' : '0'].join('|') : 'no-core',
-      pluginSig,
-      state.pluginUpdateBusy ? 'busy' : 'idle',
-      state.pluginUpdateNote,
-      state.pluginUpdateError,
-    ].join('||');
-    if (previous && previous.popover === popover && previous.shape === shape) {
-      const percent = updatePercent(status);
-      const fill = previous.fill;
-      if (fill) fill.style.width = `${percent}%`;
-      if (previous.progress) previous.progress.textContent = `正在下载更新… ${percent}%`;
-      if (previous.title && hasCore) {
-        previous.title.textContent = status?.state === 'available'
-          ? `发现新版本 v${status.latestVersion || ''}`
-          : `KimiCode+ ${updatePillLabel(status)}`;
-      }
+    popover.replaceChildren();
+    if (!hasPlugins) {
+      if (!featureNotice.visible(featureNoticeVersion)) return;
+      featureNotice.renderPopover(featureNoticeVersion, {
+        el: (tag) => markSelfManaged(document.createElement(tag)),
+        appendNotes: appendReleaseNotes,
+        appendAction: appendUpdateAction,
+        closePopover: closeUpdatePopover,
+        syncPill: syncUpdatePill,
+        openSettings,
+        popover,
+      });
       return;
     }
-    const painted = { popover, shape, fill: null, progress: null, title: null };
-    state.updatePainted = painted;
-    popover.replaceChildren();
-    if (!hasCore && !hasPlugins) return;
 
     const head = markSelfManaged(document.createElement('div'));
     head.className = 'ekd-upd-head';
     const title = markSelfManaged(document.createElement('strong'));
     title.className = 'ekd-upd-title';
-    if (hasCore && status) {
-      title.textContent = status.state === 'available'
-        ? `发现新版本 v${status.latestVersion || ''}`
-        : `KimiCode+ ${updatePillLabel(status)}`;
-    } else if (state.pluginUpdateBusy) {
-      title.textContent = '正在更新已安装插件';
-    } else {
-      title.textContent = `发现 ${pluginsToShow.length} 个已安装插件更新`;
-    }
-    painted.title = title;
+    title.textContent = state.pluginUpdateBusy ? '正在更新已安装插件' : `发现 ${pluginsToShow.length} 个已安装插件更新`;
     const meta = markSelfManaged(document.createElement('span'));
     meta.className = 'ekd-upd-meta';
-    if (hasCore && status?.currentVersion) {
-      meta.textContent = pluginsToShow.length > 0
-        ? `KimiCode+ · 当前 v${status.currentVersion} · 另有 ${pluginsToShow.length} 个插件新版`
-        : `KimiCode+ · 当前 v${status.currentVersion}`;
-    } else {
-      meta.textContent = 'KimiCode+ · 已安装官方插件热更新';
-    }
+    meta.textContent = 'KimiCode+ · 已安装官方插件热更新';
     const close = markSelfManaged(document.createElement('button'));
     close.type = 'button';
     close.className = 'ekd-upd-close';
@@ -2132,158 +2230,76 @@ function createSlotEngine(deps) {
 
     const body = markSelfManaged(document.createElement('div'));
     body.className = 'ekd-upd-body';
-    if (hasCore && status) {
-      const message = status.error || status.note || status.cannotApplyReason || '';
-      if (status.state === 'downloading') {
-        const percent = updatePercent(status);
-        const bar = markSelfManaged(document.createElement('div'));
-        bar.className = 'ekd-upd-bar';
-        const fill = markSelfManaged(document.createElement('span'));
-        fill.style.width = `${percent}%`;
-        bar.append(fill);
-        body.append(bar);
-        const progress = markSelfManaged(document.createElement('p'));
-        progress.className = 'ekd-upd-message';
-        progress.textContent = `正在下载更新… ${percent}%`;
-        body.append(progress);
-        painted.fill = fill;
-        painted.progress = progress;
-      } else if (message) {
-        const note = markSelfManaged(document.createElement('p'));
-        note.className = 'ekd-upd-message';
-        note.textContent = message;
-        body.append(note);
-      }
-      if (status.releaseNotes) {
-        const notes = markSelfManaged(document.createElement('div'));
-        notes.className = 'ekd-upd-notes';
-        const notesTitle = markSelfManaged(document.createElement('h4'));
-        notesTitle.className = 'ekd-upd-notes-title';
-        notesTitle.textContent = '更新内容';
-        const notesBody = markSelfManaged(document.createElement('div'));
-        notesBody.className = 'ekd-upd-notes-body';
-        appendReleaseNotes(notesBody, status.releaseNotes);
-        notes.append(notesTitle, notesBody);
-        body.append(notes);
-      }
+    const box = markSelfManaged(document.createElement('div'));
+    box.className = 'ekd-upd-plugin-box';
+    if (state.pluginUpdateNote) {
+      const note = markSelfManaged(document.createElement('p'));
+      note.className = 'ekd-upd-message';
+      note.textContent = state.pluginUpdateNote;
+      box.append(note);
     }
-
-    if (hasPlugins) {
-      const box = markSelfManaged(document.createElement('div'));
-      box.className = 'ekd-upd-plugin-box';
-      if (hasCore) {
-        const subTitle = markSelfManaged(document.createElement('h4'));
-        subTitle.className = 'ekd-upd-notes-title';
-        subTitle.textContent = `已安装插件更新（${pluginsToShow.length}）`;
-        box.append(subTitle);
-      }
-      if (state.pluginUpdateNote) {
-        const note = markSelfManaged(document.createElement('p'));
-        note.className = 'ekd-upd-message';
-        note.textContent = state.pluginUpdateNote;
-        box.append(note);
-      }
-      if (state.pluginUpdateError) {
-        const err = markSelfManaged(document.createElement('p'));
-        err.className = 'ekd-upd-message is-error';
-        err.textContent = state.pluginUpdateError;
-        box.append(err);
-      }
-      if (pluginsToShow.length > 0) {
-        const list = markSelfManaged(document.createElement('div'));
-        list.className = 'ekd-upd-plugin-list';
-        for (const item of pluginsToShow) {
-          const row = markSelfManaged(document.createElement('div'));
-          row.className = 'ekd-upd-plugin-row';
-          const copy = markSelfManaged(document.createElement('div'));
-          copy.className = 'ekd-upd-plugin-copy';
-          const name = markSelfManaged(document.createElement('span'));
-          name.className = 'ekd-upd-plugin-name';
-          name.textContent = item.name || item.id;
-          const ver = markSelfManaged(document.createElement('span'));
-          ver.className = 'ekd-upd-plugin-ver';
-          ver.textContent = `v${item.currentVersion} → v${item.latestVersion}`;
-          copy.append(name, ver);
-          if (item.canApply && (item.needsConsent || item.addedCapabilities.length > 0)) {
-            const capabilities = markSelfManaged(document.createElement('span'));
-            capabilities.className = 'ekd-upd-plugin-permissions';
-            capabilities.textContent = item.addedCapabilities.length > 0
-              ? `新增权限：${item.addedCapabilities.join('、')}`
-              : '更新需要确认新增权限';
-            copy.append(capabilities);
-          }
-          if (item.canApply && item.addedPrivileged.length > 0) {
-            const privileged = markSelfManaged(document.createElement('span'));
-            privileged.className = 'ekd-upd-plugin-permissions';
-            privileged.textContent = `新增高权限：${item.addedPrivileged.join('、')}`;
-            copy.append(privileged);
-          }
-          const tag = markSelfManaged(document.createElement('span'));
-          tag.className = `ekd-upd-plugin-tag${item.canApply ? '' : ' is-blocked'}`;
-          tag.textContent = item.canApply ? '可热更新' : (item.requiresCoreUpdate ? '需先升核心' : '暂不可更新');
-          if (!item.canApply && item.cannotApplyReason) tag.title = item.cannotApplyReason;
-          row.append(copy, tag);
-          list.append(row);
+    if (state.pluginUpdateError) {
+      const err = markSelfManaged(document.createElement('p'));
+      err.className = 'ekd-upd-message is-error';
+      err.textContent = state.pluginUpdateError;
+      box.append(err);
+    }
+    if (pluginsToShow.length > 0) {
+      const list = markSelfManaged(document.createElement('div'));
+      list.className = 'ekd-upd-plugin-list';
+      for (const item of pluginsToShow) {
+        const row = markSelfManaged(document.createElement('div'));
+        row.className = 'ekd-upd-plugin-row';
+        const copy = markSelfManaged(document.createElement('div'));
+        copy.className = 'ekd-upd-plugin-copy';
+        const name = markSelfManaged(document.createElement('span'));
+        name.className = 'ekd-upd-plugin-name';
+        name.textContent = item.name || item.id;
+        const ver = markSelfManaged(document.createElement('span'));
+        ver.className = 'ekd-upd-plugin-ver';
+        ver.textContent = `v${item.currentVersion} → v${item.latestVersion}`;
+        copy.append(name, ver);
+        if (item.canApply && (item.needsConsent || item.addedCapabilities.length > 0)) {
+          const capabilities = markSelfManaged(document.createElement('span'));
+          capabilities.className = 'ekd-upd-plugin-permissions';
+          capabilities.textContent = item.addedCapabilities.length > 0
+            ? `新增权限：${item.addedCapabilities.join('、')}`
+            : '更新需要确认新增权限';
+          copy.append(capabilities);
         }
-        box.append(list);
+        if (item.canApply && item.addedPrivileged.length > 0) {
+          const privileged = markSelfManaged(document.createElement('span'));
+          privileged.className = 'ekd-upd-plugin-permissions';
+          privileged.textContent = `新增高权限：${item.addedPrivileged.join('、')}`;
+          copy.append(privileged);
+        }
+        const tag = markSelfManaged(document.createElement('span'));
+        tag.className = `ekd-upd-plugin-tag${item.canApply ? '' : ' is-blocked'}`;
+        tag.textContent = item.canApply ? '可热更新' : (item.requiresCoreUpdate ? '需先升核心' : '暂不可更新');
+        if (!item.canApply && item.cannotApplyReason) tag.title = item.cannotApplyReason;
+        row.append(copy, tag);
+        list.append(row);
       }
-      body.append(box);
+      box.append(list);
     }
+    body.append(box);
 
     const foot = markSelfManaged(document.createElement('div'));
     foot.className = 'ekd-upd-foot';
     const links = markSelfManaged(document.createElement('div'));
     links.className = 'ekd-upd-links';
-    if (hasCore && status) {
-      const releaseUrl = typeof status.releaseUrl === 'string' ? status.releaseUrl : '';
-      if (/^https:\/\//i.test(releaseUrl)) {
-        appendUpdateAction(links, '查看发布页', 'ekd-upd-link', () => {
-          openExternal(releaseUrl);
-        });
-      }
-      appendUpdateAction(links, '更新设置', 'ekd-upd-link', () => {
-        closeUpdatePopover();
-        void openSettings('kimicode-plus').catch(() => {});
-      });
-    }
-    if (hasPlugins) {
-      appendUpdateAction(links, '打开插件页', 'ekd-upd-link', () => {
-        closeUpdatePopover();
-        void openSettings('plugins-ekd').catch(() => {});
-      });
-    }
+    appendUpdateAction(links, '打开插件页', 'ekd-upd-link', () => {
+      closeUpdatePopover();
+      void openSettings('plugins-ekd').catch(() => {});
+    });
     const actions = markSelfManaged(document.createElement('div'));
     actions.className = 'ekd-upd-actions';
-    if (hasCore && status && status.state === 'available' && status.latestVersion) {
-      const versionToDismiss = status.latestVersion;
-      appendUpdateAction(actions, '忽略此版本', 'ekd-upd-secondary', () => {
-        writeUpdateDismissed(versionToDismiss);
-        closeUpdatePopover();
-        syncUpdatePill();
-      });
-    }
     if (pluginsToShow.length > 0 && !state.pluginUpdateBusy) {
       const sigToDismiss = pluginUpdatesSignature(pluginsToShow);
       appendUpdateAction(actions, '忽略本次更新', 'ekd-upd-secondary', () => {
         writePluginUpdatesDismissed(sigToDismiss);
         closeUpdatePopover();
         syncUpdatePill();
-      });
-    }
-    if (hasCore && status && status.state === 'available' && status.canApply) {
-      const applyButton = appendUpdateAction(actions, '下载并更新', 'ekd-upd-primary', () => {
-        if (applyButton.disabled) return;
-        applyButton.disabled = true;
-        body.querySelector('.ekd-upd-message.is-error')?.remove();
-        void transport.request('update.apply')
-          .then(next => { if (next && typeof next === 'object') applyUpdateStatus(next); })
-          .catch((error) => {
-            applyButton.disabled = false;
-            const text = markSelfManaged(document.createElement('p'));
-            text.className = 'ekd-upd-message is-error';
-            text.textContent = error?.message || '更新启动失败';
-            body.append(text);
-          });
       });
     }
     if (targets.length > 0 || state.pluginUpdateBusy) {
@@ -2318,10 +2334,10 @@ function createSlotEngine(deps) {
         batchButton.disabled = state.pluginUpdateBusy || !confirmPrivileged.checked;
       });
     }
-    if (links.childElementCount > 0) foot.append(links);
+    foot.append(links);
     if (actions.childElementCount > 0) foot.append(actions);
     popover.append(head, body);
-    if (foot.childElementCount > 0) popover.append(foot);
+    popover.append(foot);
   }
   function openUpdatePopover() {
     if (state.updatePopover || !state.updatePill || state.removed) return;
@@ -2347,17 +2363,9 @@ function createSlotEngine(deps) {
     window.addEventListener('resize', positionUpdatePopover);
   }
   function syncUpdatePill() {
-    const status = state.updateStatus;
-    const visible = !state.removed && updatePillVisible(status);
-    if (!visible) {
-      if (!state.updatePill && !state.updatePopover) return;
-      closeUpdatePopover();
-      state.updatePill?.remove();
-      state.updatePill = null;
-      state.updatePillDigest = '';
-      return;
-    }
-    const tail = module.findChatHeaderTail(document);
+    const hasPluginUpd = pluginUpdateVisible();
+    const isFeatureOnly = !hasPluginUpd && featureNotice.visible(featureNoticeVersion);
+    const tail = !state.removed && (hasPluginUpd || isFeatureOnly) ? module.findChatHeaderTail(document) : null;
     if (!tail) {
       if (!state.updatePill && !state.updatePopover) return;
       closeUpdatePopover();
@@ -2366,23 +2374,19 @@ function createSlotEngine(deps) {
       state.updatePillDigest = '';
       return;
     }
-    const hasCore = coreUpdateVisible(status);
-    const pillState = hasCore && status ? status.state : (state.pluginUpdateBusy ? 'downloading' : 'available');
-    const applicableCount = pluginUpdateVisible() ? applicablePluginUpdates().length : 0;
+    const pillState = state.pluginUpdateBusy ? 'downloading' : isFeatureOnly ? 'feature' : 'available';
+    const applicableCount = hasPluginUpd ? applicablePluginUpdates().length : 0;
+    const label = state.pluginUpdateBusy ? '正在更新插件…'
+      : isFeatureOnly ? '新功能：浏览器扩展'
+      : applicableCount > 0 ? `${applicableCount} 个插件可更新` : '有插件新版本';
     const digest = [
       pillState,
-      updatePillLabel(status),
-      hasCore && status ? (status.latestVersion || '') : '',
-      hasCore && status ? (status.canApply ? '1' : '0') : '0',
-      hasCore && status ? (status.error || status.note || status.cannotApplyReason || '') : '',
       JSON.stringify(state.pluginUpdates),
-      String(applicableCount),
-      state.pluginUpdateBusy ? '1' : '0',
       state.pluginUpdateNote,
       state.pluginUpdateError,
+      isFeatureOnly ? featureNoticeVersion : '',
     ].join('|');
-    if (state.updatePill?.parentElement === tail && digest === state.updatePillDigest) return;
-    state.updatePillDigest = digest;
+    const before = updatePillReference(tail);
     if (!state.updatePill) {
       const pill = markSelfManaged(document.createElement('button'));
       pill.type = 'button';
@@ -2397,23 +2401,25 @@ function createSlotEngine(deps) {
       state.updatePill = pill;
     }
     const pill = state.updatePill;
-    if (pill.parentElement !== tail) tail.append(pill);
-    const label = updatePillLabel(status);
+    placeUpdatePill(tail, pill, before);
+    if (digest === state.updatePillDigest) {
+      if (state.updatePopover) positionUpdatePopover();
+      return;
+    }
+    state.updatePillDigest = digest;
     pill.dataset.state = pillState;
     pill.setAttribute('aria-label', `KimiCode+ ${label}`);
-    if (hasCore && status?.state === 'available') {
-      pill.title = applicableCount > 0
-        ? `KimiCode+ v${status.latestVersion || ''} 及 ${applicableCount} 个已安装插件有新版本，点击查看`
-        : `KimiCode+ v${status.latestVersion || ''} 可用，点击查看更新`;
-    } else if (!hasCore && applicableCount > 0) {
+    if (applicableCount > 0) {
       pill.title = `${applicableCount} 个已安装插件有新版本，点击查看`;
+    } else if (isFeatureOnly) {
+      pill.title = 'KimiCode+ 新功能：浏览器扩展桥接（点击查看，看过即收起）';
     } else {
       pill.title = label;
     }
     pill.replaceChildren();
     const icon = markSelfManaged(document.createElement('span'));
     icon.className = 'upd-pill-icon-wrap';
-    icon.innerHTML = UPDATE_ICON;
+    icon.innerHTML = isFeatureOnly ? FEATURE_NOTICE_ICON : UPDATE_ICON;
     const text = markSelfManaged(document.createElement('span'));
     text.className = 'upd-pill-text';
     text.textContent = label;
@@ -2423,16 +2429,9 @@ function createSlotEngine(deps) {
       positionUpdatePopover();
     }
   }
-  function applyUpdateStatus(status) {
+  function setFeatureNoticeVersion(version) {
     if (state.removed) return;
-    if (!status || typeof status !== 'object' || typeof status.state !== 'string') {
-      if (status === null) {
-        state.updateStatus = null;
-        syncUpdatePill();
-      }
-      return;
-    }
-    state.updateStatus = status;
+    featureNoticeVersion = version;
     syncUpdatePill();
   }
   function applyPluginUpdates(items) {
@@ -2445,13 +2444,11 @@ function createSlotEngine(deps) {
     syncUpdatePill();
   }
   function disposeUpdateSurface() {
-    state.unsubscribeUpdate?.();
-    state.unsubscribeUpdate = null;
+    featureNotice.dispose();
     closeUpdatePopover();
     state.updatePill?.remove();
     state.updatePill = null;
     state.updatePillDigest = '';
-    state.updateStatus = null;
     state.pluginUpdates = [];
     state.pluginUpdateBusy = false;
     state.pluginUpdateNote = '';
@@ -3211,7 +3208,7 @@ function createSlotEngine(deps) {
     detachSettings,
     applyFeatures,
     refreshFeatures,
-    applyUpdateStatus,
+    setFeatureNoticeVersion,
     applyPluginUpdates,
     disposeUpdateSurface,
     syncNativeEntries,
@@ -4165,85 +4162,59 @@ function createPluginHost(deps) {
     return state.pluginRevisions.get(id) === revision || state.pluginActivating?.get(id)?.revision === revision;
   }
 
+  async function fetchPluginAsset(id, path, revision, options) {
+    if (revision && !isLocalRevisionCurrent(id, revision)) throw makeRevisionMismatchError();
+    const base = '/plugins/' + encodeURIComponent(id) + '/assets/' + path.split('/').map(encodeURIComponent).join('/');
+    const parsed = parsePluginRevision(revision);
+    const url = parsed ? base + '?' + new URLSearchParams(parsed) : base;
+    const asset = options ? await coreGet(url, options) : await startupRead(signal => coreGet(url, { signal }));
+    options?.signal?.throwIfAborted();
+    if (state.removed || isStale()) throw makePluginDisabledError('插件已停用');
+    if (revision && (typeof asset?.version !== 'string' || typeof asset?.updatedAt !== 'string'
+      || !Array.isArray(asset?.capabilities) || pluginRevisionOf(asset) !== revision || !isLocalRevisionCurrent(id, revision))) {
+      throw makeRevisionMismatchError();
+    }
+    return asset;
+  }
+
   async function loadPluginAsset(id, entryPath, requiredExport = 'activate', revision = '') {
     const key = id + '/' + entryPath + '/' + requiredExport + (revision ? '/' + revision : '');
-    if (revision && !isLocalRevisionCurrent(id, revision)) {
-      throw makeRevisionMismatchError();
-    }
+    if (revision && !isLocalRevisionCurrent(id, revision)) throw makeRevisionMismatchError();
     if (state.pluginAssets.has(key)) return state.pluginAssets.get(key);
-    let assetPath = '/plugins/' + encodeURIComponent(id) + '/assets/' + entryPath.split('/').map(encodeURIComponent).join('/');
-    if (revision) {
-      const parsed = parsePluginRevision(revision);
-      if (parsed) {
-        assetPath += '?version=' + encodeURIComponent(parsed.version)
-          + '&updatedAt=' + encodeURIComponent(parsed.updatedAt)
-          + '&capabilities=' + encodeURIComponent(parsed.capabilities);
-      }
-    }
-    const asset = await startupRead(signal => coreGet(assetPath, { signal }));
-    if (state.removed || isStale()) {
-      const disabledError = new Error('插件已停用');
-      disabledError.code = 'PLUGIN_DISABLED';
-      throw disabledError;
-    }
-    if (revision) {
-      const validMeta = typeof asset?.version === 'string'
-        && typeof asset?.updatedAt === 'string'
-        && Array.isArray(asset?.capabilities)
-        && pluginRevisionOf(asset) === revision;
-      if (!validMeta || !isLocalRevisionCurrent(id, revision)) {
-        throw makeRevisionMismatchError();
-      }
-    }
+    const asset = await fetchPluginAsset(id, entryPath, revision);
     const loaded = await module.loadPluginModule(asset?.source || '', requiredExport);
-    if (state.removed || isStale()) {
-      const disabledError = new Error('插件已停用');
-      disabledError.code = 'PLUGIN_DISABLED';
-      throw disabledError;
-    }
-    if (revision && !isLocalRevisionCurrent(id, revision)) {
-      throw makeRevisionMismatchError();
-    }
+    if (state.removed || isStale()) throw makePluginDisabledError('插件已停用');
+    if (revision && !isLocalRevisionCurrent(id, revision)) throw makeRevisionMismatchError();
     state.pluginAssets.set(key, loaded);
     return loaded;
   }
 
   async function loadPluginRawAsset(id, entryPath, revision = '') {
     const key = id + '/' + entryPath + '/raw' + (revision ? '/' + revision : '');
-    if (revision && !isLocalRevisionCurrent(id, revision)) {
-      throw makeRevisionMismatchError();
-    }
+    if (revision && !isLocalRevisionCurrent(id, revision)) throw makeRevisionMismatchError();
     if (state.pluginAssets.has(key)) return state.pluginAssets.get(key);
-    let assetPath = '/plugins/' + encodeURIComponent(id) + '/assets/' + entryPath.split('/').map(encodeURIComponent).join('/');
-    if (revision) {
-      const parsed = parsePluginRevision(revision);
-      if (parsed) {
-        assetPath += '?version=' + encodeURIComponent(parsed.version)
-          + '&updatedAt=' + encodeURIComponent(parsed.updatedAt)
-          + '&capabilities=' + encodeURIComponent(parsed.capabilities);
-      }
-    }
-    const asset = await startupRead(signal => coreGet(assetPath, { signal }));
-    if (state.removed || isStale()) {
-      const disabledError = new Error('插件已停用');
-      disabledError.code = 'PLUGIN_DISABLED';
-      throw disabledError;
-    }
-    if (revision) {
-      const validMeta = typeof asset?.version === 'string'
-        && typeof asset?.updatedAt === 'string'
-        && Array.isArray(asset?.capabilities)
-        && pluginRevisionOf(asset) === revision;
-      if (!validMeta || !isLocalRevisionCurrent(id, revision)) {
-        throw makeRevisionMismatchError();
-      }
-    }
+    const asset = await fetchPluginAsset(id, entryPath, revision);
     const source = typeof asset?.source === 'string' ? asset.source : '';
-    if (!source.trim()) {
-      throw new Error('沙箱插件入口是空文件');
-    }
+    if (!source.trim()) throw new Error('沙箱插件入口是空文件');
     state.pluginAssets.set(key, source);
     return source;
+  }
+
+  async function loadPluginStaticAsset(id, path, options) {
+    options?.signal?.throwIfAborted();
+    if (state.removed || isStale()) throw makePluginDisabledError('插件已停用');
+    const revision = state.pluginRevisions.get(id) || state.pluginActivating?.get(id)?.revision;
+    if (!revision) throw makePluginDisabledError('插件已停用');
+    const key = `${id}/${path}/static/${revision}`;
+    const cached = state.pluginAssets.get(key);
+    if (cached) return cached;
+    const asset = await fetchPluginAsset(id, path, revision, options ?? {});
+    options?.signal?.throwIfAborted();
+    if (!isLocalRevisionCurrent(id, revision)) throw makeRevisionMismatchError();
+    if (typeof asset?.source !== 'string') throw new Error('插件静态资源内容无效');
+    const result = { source: asset.source, encoding: asset.encoding === 'base64' ? 'base64' : 'utf8' };
+    state.pluginAssets.set(key, result);
+    return result;
   }
 
   async function syncPlugins(syncOpts) {
@@ -4463,6 +4434,7 @@ function createPluginHost(deps) {
           };
         })(),
         activeSession,
+        readAsset: loadPluginStaticAsset,
       });
     }
     const currentSession = activeSession();
@@ -5507,7 +5479,6 @@ async function installNativeRenderer(options) {
     settingsActiveTab: null,
     settingsRelease: null,
     settingsObserver: null,
-    updateStatus: null,
     pluginUpdates: [],
     pluginUpdateBusy: false,
     pluginUpdateNote: '',
@@ -5517,8 +5488,6 @@ async function installNativeRenderer(options) {
     updateOutside: null,
     updateKeydown: null,
     updatePillDigest: '',
-    updatePainted: null,
-    unsubscribeUpdate: null,
     officialSections: new Map(),
     officialAuthRefresh: null,
     officialPluginsTabActive: false,
@@ -5618,7 +5587,7 @@ async function installNativeRenderer(options) {
     deactivateSettings,
     applyFeatures,
     refreshFeatures,
-    applyUpdateStatus,
+    setFeatureNoticeVersion,
     applyPluginUpdates,
     syncNativeEntries,
     removeEntry,
@@ -5699,7 +5668,7 @@ async function installNativeRenderer(options) {
       window.addEventListener('ekd:theme-change', onThemeChange);
       return () => window.removeEventListener('ekd:theme-change', onThemeChange);
     }
-    if (surface !== 'host') return () => {};
+    if (surface !== 'host' || options.transport === 'windows-cdp-loopback') return () => {};
 
     const root = document.documentElement;
     const systemTheme = window.matchMedia?.('(prefers-color-scheme: dark)');
@@ -5830,8 +5799,7 @@ async function installNativeRenderer(options) {
 
   state.unsubscribeFeatures = makeHost(() => {}).subscribe('features', value => applyFeatures(value, false));
   if (options.surface === 'host') {
-    state.unsubscribeUpdate = makeHost(() => {}).subscribe('update', applyUpdateStatus);
-    void transport.request('update.status').then(applyUpdateStatus).catch(() => {});
+    void transport.request('update.status').then(status => setFeatureNoticeVersion(status?.currentVersion)).catch(() => {});
   }
 
   let previousSession = activeSession();
@@ -5901,8 +5869,8 @@ async function installNativeRenderer(options) {
       storage: window.localStorage,
       seenTags: state.seenSchedulerNotifyTags,
       showWindow: () => {
-        window.kimiDesktop?.showWindow?.();
-        void transport.request('host.focusMainWindow').catch(() => {});
+        try { window.kimiDesktop?.showWindow?.(); } catch {}
+        if (options.transport !== 'windows-cdp-loopback') void transport.request('host.focusMainWindow').catch(() => {});
       },
       focusWindow: () => { window.focus(); },
       openSession: id => { openOfficial(id); },

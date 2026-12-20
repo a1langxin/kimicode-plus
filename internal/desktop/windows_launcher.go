@@ -2,25 +2,12 @@ package desktop
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 )
-
-// CoreRuntimeRecord mirrors the runtime.json written by enhanced-kimi core.
-type CoreRuntimeRecord struct {
-	URL          string `json:"url"`
-	PairingToken string `json:"pairingToken"`
-	GatewayURL   string `json:"gatewayUrl"`
-	PID          int    `json:"pid"`
-	Version      string `json:"version"`
-}
 
 // WindowsLaunchOptions configures `enhanced-kimi launch`.
 type WindowsLaunchOptions struct {
@@ -59,48 +46,11 @@ type WindowsLauncherDeps struct {
 	AttachCDP           func(ctx context.Context, opts WindowsCDPAttachOptions) (*AttachResult, error)
 	AttachRunning       func(context.Context, AttachOptions, WindowsProcessInfo) (*AttachResult, error)
 	SpawnInspectable    func(executable string, args []string) (*os.Process, error)
-	CheckCoreHealth     func(ctx context.Context, coreURL string) bool
+	CheckCoreHealth     func(ctx context.Context, runtime CoreRuntimeRecord) bool
 	SelfPID             func() int
 	CoreReadyTimeout    time.Duration
 	ProcessReadyTimeout time.Duration
 	PollInterval        time.Duration
-}
-
-func readLoopbackCoreRuntime(dataDir string) (*CoreRuntimeRecord, error) {
-	raw, err := os.ReadFile(filepath.Join(dataDir, "runtime.json"))
-	if err != nil {
-		return nil, err
-	}
-	var rec CoreRuntimeRecord
-	if err := json.Unmarshal(raw, &rec); err != nil {
-		return nil, err
-	}
-	u, err := url.Parse(rec.URL)
-	if err != nil || u.Scheme != "http" || !isLoopbackIPString(u.Hostname()) {
-		return nil, errors.New("核心 runtime.json 中的地址不是本机环回地址")
-	}
-	if len(rec.PairingToken) < AttachTokenMinLength {
-		return nil, errors.New("核心 runtime.json 缺少有效的配对凭据")
-	}
-	return &rec, nil
-}
-
-func defaultCheckCoreHealth(ctx context.Context, coreURL string) bool {
-	u, err := url.Parse(coreURL)
-	if err != nil || u.Scheme != "http" || !isLoopbackIPString(u.Hostname()) {
-		return false
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(coreURL, "/")+"/health", nil)
-	if err != nil {
-		return false
-	}
-	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{Proxy: nil}}
-	resp, err := client.Do(req)
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-	return resp.StatusCode == http.StatusOK
 }
 
 func windowsLauncherScriptBytes(opts WindowsLaunchOptions) ([]byte, error) {
@@ -142,7 +92,9 @@ func RunWindowsLauncher(ctx context.Context, opts WindowsLaunchOptions, deps Win
 		deps.AttachCDP = AttachWindowsCDP
 	}
 	if deps.CheckCoreHealth == nil {
-		deps.CheckCoreHealth = defaultCheckCoreHealth
+		deps.CheckCoreHealth = func(ctx context.Context, runtime CoreRuntimeRecord) bool {
+			return defaultCheckCoreHealth(ctx, runtime, deps.ListListeners)
+		}
 	}
 	if deps.SelfPID == nil {
 		deps.SelfPID = os.Getpid
@@ -166,7 +118,7 @@ func RunWindowsLauncher(ctx context.Context, opts WindowsLaunchOptions, deps Win
 	// Step 2: Ensure Enhanced Kimi Core is running; reuse existing healthy core.
 	coreReused := false
 	coreRec, err := readLoopbackCoreRuntime(opts.DataDir)
-	if err == nil && deps.CheckCoreHealth(ctx, coreRec.URL) {
+	if err == nil && deps.CheckCoreHealth(ctx, *coreRec) {
 		coreReused = true
 	} else {
 		if strings.TrimSpace(opts.Executable) == "" {
@@ -185,18 +137,22 @@ func RunWindowsLauncher(ctx context.Context, opts WindowsLaunchOptions, deps Win
 		if _, err := deps.SpawnDetached(opts.Executable, coreArgs); err != nil {
 			return nil, fmt.Errorf("无法拉起增强核心：%w", err)
 		}
-		deadline := time.Now().Add(deps.CoreReadyTimeout)
+		readyCtx, cancelReady := context.WithTimeout(ctx, deps.CoreReadyTimeout)
+		defer cancelReady()
 		for {
-			if rec, rErr := readLoopbackCoreRuntime(opts.DataDir); rErr == nil && deps.CheckCoreHealth(ctx, rec.URL) {
+			if rec, rErr := readLoopbackCoreRuntime(opts.DataDir); rErr == nil && deps.CheckCoreHealth(readyCtx, *rec) {
 				coreRec = rec
 				break
 			}
-			if time.Now().After(deadline) {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			if readyCtx.Err() != nil {
 				return nil, errors.New("等待增强核心启动超时")
 			}
 			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
+			case <-readyCtx.Done():
+				continue
 			case <-time.After(deps.PollInterval):
 			}
 		}

@@ -21,6 +21,13 @@ func staleSwitchConfirmation(message string) *NativeError {
 	return &NativeError{Code: "CONFIRMATION_STALE", Status: http.StatusConflict, Message: message}
 }
 
+func (target *accountSwitchTarget) switchProvider() switchProvider {
+	host := firstNonEmpty(target.secret.OAuthHost, target.row.OAuthHost)
+	base := firstNonEmpty(target.secret.BaseURL, target.row.BaseURL, defaultManagedBaseURL)
+	key := resolveManagedRuntimeOAuthKey(firstNonEmpty(target.secret.OAuthKey, target.row.OAuthKey), host, base)
+	return switchProvider{oauthKey: key, oauthHost: host, baseURL: base}
+}
+
 func (s *NativeService) loadAccountSwitchTarget(ctx context.Context, opts accountSwitchOptions) (*accountSwitchTarget, error) {
 	targetID := opts.TargetID
 	vault := s.currentAccountVault()

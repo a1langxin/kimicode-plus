@@ -6,14 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
 	"enhancedkimi/internal/config"
 	"enhancedkimi/internal/httpx"
+	"enhancedkimi/internal/platform"
 	"enhancedkimi/internal/storage"
 )
 
@@ -286,19 +287,43 @@ func (w *Workspace) Register(mux *http.ServeMux) {
 		if !httpx.Decode(out, r, &v) {
 			return
 		}
-		if !filepath.IsAbs(v.Repository) || !localID.MatchString(v.Name) || v.Ref == "" || strings.HasPrefix(v.Ref, "-") || strings.ContainsAny(v.Ref, "\r\n\x00") {
+		invalidName := !localID.MatchString(v.Name) || runtime.GOOS == "windows" &&
+			(strings.HasSuffix(v.Name, ".") || platform.WindowsDeviceName(v.Name))
+		if !filepath.IsAbs(v.Repository) || invalidName || v.Ref == "" || strings.HasPrefix(v.Ref, "-") || strings.ContainsAny(v.Ref, "\r\n\x00") {
 			httpx.Fail(out, 422, "INVALID_WORKTREE", "请输入仓库绝对路径、名称和 Git 引用")
 			return
 		}
-		target := filepath.Join(v.Repository, ".ekd-worktrees", v.Name)
+		if err := validateWorktreeLocation(v.Repository, v.Name); err != nil {
+			if errors.Is(err, errUnsafeWorktreeLocation) {
+				httpx.Fail(out, 422, "INVALID_WORKTREE", err.Error())
+			} else {
+				httpx.Fail(out, 422, "WORKTREE_FAILED", "无法访问仓库或工作树目录")
+			}
+			return
+		}
+		target := filepath.Join(v.Repository, worktreesDirectoryName, v.Name)
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
-		command := exec.CommandContext(ctx, "git", "-C", v.Repository, "worktree", "add", "--detach", target, v.Ref)
-		if err := w.dispatch(command.Run); err != nil {
+		err := w.dispatch(func() error {
+			guard, err := prepareWorktreeLocation(v.Repository, v.Name)
+			if err != nil {
+				return err
+			}
+			defer guard.close()
+			command := platform.BackgroundCommand(ctx, platform.GitExecutable(), "-C", v.Repository, "worktree", "add", "--detach", target, v.Ref)
+			command.Env = platform.GitEnvironment()
+			if err := platform.RunGit(command); err != nil {
+				return err
+			}
+			return guard.verify()
+		})
+		if err != nil {
 			if errors.Is(err, config.ErrSafeMode) {
 				httpx.Fail(out, 409, "SAFE_MODE", "安全模式禁止创建 Worktree")
 			} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				httpx.Fail(out, 504, "WORKTREE_TIMEOUT", "创建 Worktree 超时，请核对仓库状态后再操作")
+			} else if errors.Is(err, errUnsafeWorktreeLocation) {
+				httpx.Fail(out, 422, "INVALID_WORKTREE", err.Error())
 			} else {
 				httpx.Fail(out, 422, "WORKTREE_FAILED", "Git 未创建 Worktree，请核对仓库、引用及目标目录")
 			}

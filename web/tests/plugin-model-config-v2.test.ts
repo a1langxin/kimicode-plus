@@ -260,7 +260,7 @@ test("one shared refresh per event burst and stale snapshots preserve the active
   const older = deferred<unknown>();
   const newer = deferred<unknown>();
   let count = 0;
-  const h = harness(() => [ { items: [model("alpha"), model("beta")] }, older.promise, newer.promise ][count++]);
+  const h = harness(call => call.action === "models.list" ? [{ items: [model("alpha"), model("beta")] }, older.promise, newer.promise][count++] : {});
   const { slot } = providerForm(h.doc, ["alpha", "beta"]);
   t.after(await plugin.activate(h.context([slot])));
   const view = h.overview();
@@ -286,7 +286,7 @@ test("one shared refresh per event burst and stale snapshots preserve the active
   win.dispatchEvent(new CustomEvent("ekd:official-config-changed"));
   await flush();
   assert.equal(count, 3);
-  assert.equal(h.log[1]!.signal?.aborted, true);
+  assert.equal(h.log.filter(call => call.action === "models.list")[1]?.signal?.aborted, true);
   newer.resolve({ items: [model("alpha", { name: "Latest Alpha" }), model("beta", { name: "Latest Beta" })] });
   await flush();
   older.resolve({ items: [model("alpha", { name: "Stale Alpha" })] });
@@ -373,7 +373,7 @@ test("single, selected batch and suggestions lock only the overlapping provider/
   action(alpha, "save").click();
   action(beta, "suggest").click();
   action(third, "save").click();
-  assert.deepEqual(h.log.filter(call => call.action !== "models.list").map(call => call.action),
+  assert.deepEqual(h.log.filter(call => call.action !== "models.list" && call.action !== "providers.catalogStatus").map(call => call.action),
     ["providers.updateModels", "providers.updateModel"]);
   assert.equal(h.log.find(call => call.action === "providers.updateModel")?.payload?.model, "team/gamma");
   batch.resolve({ provider: "team", models: records.slice(0, 2).map(model => ({ key: model.id, model })) });
@@ -537,7 +537,7 @@ test("suggestion comparisons name their source and a failed save preserves the s
   const h = harness(call => {
     if (call.action === "models.list") return { items: [model("alpha")] };
     if (call.action === "providers.modelSuggestion") return { suggestion: { max_context_size: 262144 } };
-    if (++writes === 1) throw new Error("core temporarily unavailable");
+    if (call.action === "providers.updateModel" && ++writes === 1) throw new Error("core temporarily unavailable");
     return { provider: "team", key: "team/alpha", model: model("alpha", { max_context_size: 262144 }) };
   });
   const view = h.overview();

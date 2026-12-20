@@ -591,8 +591,343 @@ function describeReadback(model) {
   return `读回：上下文 ${context}，输出上限 ${output}，输入与工具 ${capabilities}，思考${mode}${adaptive}${efforts}。下次使用此模型对话时采用这些设置。`;
 }
 
+// plugins/model-config-src/src/services/suggestions.js
+function normalizeThinkingMode(raw, fallbackAlways = false) {
+  if (raw === "none" || raw === "toggle" || raw === "always") return raw;
+  if (typeof raw === "boolean") {
+    if (!raw) return "none";
+    return fallbackAlways ? "always" : "toggle";
+  }
+  return "";
+}
+function cleanEfforts2(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const item of raw) {
+    const val = String(item ?? "").trim();
+    if (val && val.toLowerCase() !== "no" && !seen.has(val)) {
+      seen.add(val);
+      out.push(val);
+    }
+  }
+  return out;
+}
+function applySuggestionToDraft(model, draft, suggestion, officialMatch) {
+  const applied = [];
+  let skippedOutput = false;
+  const effectiveOfficial = officialMatch && officialMatch !== model && !(officialMatch.qualifiedKey && officialMatch.qualifiedKey === model?.qualifiedKey) ? officialMatch : null;
+  const hasPublic = Boolean(suggestion && typeof suggestion === "object" && Object.keys(suggestion).length > 0);
+  const fromOfficial = Boolean(
+    effectiveOfficial && (effectiveOfficial.thinking !== "none" || effectiveOfficial.knownCaps.length > 0)
+  );
+  for (const cap of KNOWN_CAPABILITIES) {
+    if (hasPublic && typeof suggestion[cap.key] === "boolean") {
+      if (suggestion[cap.key]) draft.caps.add(cap.key);
+      else draft.caps.delete(cap.key);
+      applied.push(cap.short);
+    } else if (effectiveOfficial && effectiveOfficial.knownCaps.includes(cap.key)) {
+      draft.caps.add(cap.key);
+      applied.push(cap.short);
+    }
+  }
+  const suggestedThinking = hasPublic ? normalizeThinkingMode(suggestion.thinking, effectiveOfficial?.thinking === "always") : "";
+  if (suggestedThinking) {
+    draft.thinking = suggestedThinking;
+    applied.push("思考模式");
+  } else if (effectiveOfficial && effectiveOfficial.thinking !== "none") {
+    draft.thinking = effectiveOfficial.thinking;
+    applied.push("思考模式");
+  }
+  if (draft.thinking !== "toggle") {
+    draft.adaptiveThinking = false;
+  } else if (hasPublic && typeof suggestion.adaptive_thinking === "boolean") {
+    draft.adaptiveThinking = suggestion.adaptive_thinking;
+    if (suggestion.adaptive_thinking) applied.push("自适应思考");
+  } else if (effectiveOfficial?.adaptiveThinking) {
+    draft.adaptiveThinking = true;
+  }
+  const suggestedEfforts = hasPublic ? cleanEfforts2(suggestion.support_efforts) : [];
+  if (draft.thinking !== "none" && suggestedEfforts.length) {
+    draft.efforts = new Set(suggestedEfforts);
+    applied.push(`思考强度 ${suggestedEfforts.join("/")}`);
+  } else if (draft.thinking !== "none" && effectiveOfficial?.supportEfforts?.length) {
+    draft.efforts = new Set(effectiveOfficial.supportEfforts);
+  }
+  const suggestedContext = Number(suggestion?.max_context_size);
+  if (Number.isSafeInteger(suggestedContext) && suggestedContext > 0 && suggestedContext <= MAX_SAFE_TOKENS) {
+    draft.contextText = formatTokenSize(suggestedContext);
+    applied.push(`上下文 ${formatTokenSize(suggestedContext)}`);
+  }
+  const parsedCurrentContext = parseTokenSize(draft.contextText).value ?? model.maxContextSize;
+  const suggestedOutput = Number(suggestion?.max_output_size);
+  if (Number.isSafeInteger(suggestedOutput) && suggestedOutput > 0 && suggestedOutput <= MAX_SAFE_TOKENS) {
+    if (parsedCurrentContext > 0 && suggestedOutput > parsedCurrentContext) {
+      skippedOutput = true;
+    } else {
+      draft.outputText = formatTokenSize(suggestedOutput);
+      draft.outputTouched = true;
+      draft.outputCleared = false;
+      applied.push(`最大输出 ${formatTokenSize(suggestedOutput)}`);
+    }
+  }
+  const sources = [];
+  if (hasPublic) sources.push(suggestion._sourceLabel || "models.dev 公共模型目录");
+  if (fromOfficial) sources.push("官方模型目录");
+  return {
+    applied,
+    skippedOutput,
+    sourceLabel: sources.join("、")
+  };
+}
+function buildCatalogBackfillEdit(model, suggestion, { overwriteManual = true } = {}) {
+  if (!model || !suggestion || typeof suggestion !== "object") return {};
+  const edit = {};
+  const currentCaps = KNOWN_CAPABILITIES.map((c) => c.key).filter((k) => model.knownCaps.includes(k));
+  const nextCapSet = new Set(currentCaps);
+  for (const cap of KNOWN_CAPABILITIES) {
+    if (typeof suggestion[cap.key] === "boolean") {
+      if (suggestion[cap.key]) nextCapSet.add(cap.key);
+      else if (overwriteManual) nextCapSet.delete(cap.key);
+    }
+  }
+  const nextCaps = KNOWN_CAPABILITIES.map((c) => c.key).filter((k) => nextCapSet.has(k));
+  if (!sameList(nextCaps, currentCaps)) {
+    edit.capabilities = nextCaps;
+  }
+  const targetThinking = normalizeThinkingMode(suggestion.thinking, model.thinking === "always");
+  const effectiveThinking = (overwriteManual || model.thinking === "none") && targetThinking ? targetThinking : model.thinking;
+  if (effectiveThinking && effectiveThinking !== model.thinking) {
+    edit.thinking = effectiveThinking;
+  }
+  if (effectiveThinking === "toggle" && typeof suggestion.adaptive_thinking === "boolean") {
+    if ((overwriteManual || !model.adaptiveThinking) && suggestion.adaptive_thinking !== model.adaptiveThinking) {
+      edit.adaptive_thinking = suggestion.adaptive_thinking;
+    }
+  }
+  const suggestedEfforts = cleanEfforts2(suggestion.support_efforts);
+  if (effectiveThinking !== "none" && suggestedEfforts.length) {
+    const order = [.../* @__PURE__ */ new Set([...STANDARD_EFFORTS, ...suggestedEfforts])];
+    const nextEfforts = order.filter((e) => suggestedEfforts.includes(e));
+    if ((overwriteManual || !model.supportEfforts?.length) && !sameList(nextEfforts, model.supportEfforts ?? [])) {
+      edit.support_efforts = nextEfforts;
+    }
+  }
+  let targetContext = model.maxContextSize || 0;
+  const suggestedContext = Number(suggestion.max_context_size);
+  if (Number.isSafeInteger(suggestedContext) && suggestedContext > 0 && suggestedContext <= MAX_SAFE_TOKENS) {
+    if (overwriteManual || targetContext <= 0) {
+      targetContext = suggestedContext;
+      if (targetContext !== model.maxContextSize) {
+        edit.max_context_size = targetContext;
+      }
+    }
+  }
+  const suggestedOutput = Number(suggestion.max_output_size);
+  if (Number.isSafeInteger(suggestedOutput) && suggestedOutput > 0 && suggestedOutput <= MAX_SAFE_TOKENS && (targetContext <= 0 || suggestedOutput <= targetContext)) {
+    if ((overwriteManual || typeof model.maxOutputSize !== "number") && suggestedOutput !== model.maxOutputSize) {
+      edit.max_output_size = suggestedOutput;
+    }
+  } else if (typeof model.maxOutputSize === "number" && targetContext > 0 && model.maxOutputSize > targetContext) {
+    edit.max_output_size = null;
+  }
+  return edit;
+}
+function suggestionToPendingEdit(suggestion) {
+  if (!suggestion || typeof suggestion !== "object") return {};
+  const edit = {};
+  const caps = [];
+  let hasBoolCap = false;
+  for (const cap of KNOWN_CAPABILITIES) {
+    if (typeof suggestion[cap.key] === "boolean") {
+      hasBoolCap = true;
+      if (suggestion[cap.key]) caps.push(cap.key);
+    }
+  }
+  if (hasBoolCap) edit.capabilities = caps;
+  const thinking = normalizeThinkingMode(suggestion.thinking, false);
+  if (thinking) edit.thinking = thinking;
+  if (thinking === "toggle" && typeof suggestion.adaptive_thinking === "boolean") {
+    edit.adaptive_thinking = suggestion.adaptive_thinking;
+  }
+  const efforts = cleanEfforts2(suggestion.support_efforts);
+  if (thinking !== "none" && efforts.length) {
+    edit.support_efforts = efforts;
+  }
+  if (typeof suggestion.default_effort === "string" && suggestion.default_effort.trim() && thinking !== "none") {
+    edit.default_effort = suggestion.default_effort.trim();
+  }
+  const ctxSize = Number(suggestion.max_context_size);
+  if (Number.isSafeInteger(ctxSize) && ctxSize > 0 && ctxSize <= MAX_SAFE_TOKENS) {
+    edit.max_context_size = ctxSize;
+  }
+  const outSize = Number(suggestion.max_output_size);
+  if (Number.isSafeInteger(outSize) && outSize > 0 && outSize <= MAX_SAFE_TOKENS && (!edit.max_context_size || outSize <= edit.max_context_size)) {
+    edit.max_output_size = outSize;
+  }
+  return edit;
+}
+function formatSuggestionSummary(suggestion) {
+  if (!suggestion || typeof suggestion !== "object") return "无能力数据";
+  const parts = [];
+  const ctxSize = Number(suggestion.max_context_size);
+  if (Number.isSafeInteger(ctxSize) && ctxSize > 0) parts.push(`上下文 ${formatTokenSize(ctxSize)}`);
+  const outSize = Number(suggestion.max_output_size);
+  if (Number.isSafeInteger(outSize) && outSize > 0) parts.push(`输出 ${formatTokenSize(outSize)}`);
+  for (const cap of KNOWN_CAPABILITIES) {
+    if (suggestion[cap.key] === true) parts.push(cap.short);
+  }
+  const thinking = normalizeThinkingMode(suggestion.thinking, false);
+  const efforts = cleanEfforts2(suggestion.support_efforts);
+  if (thinking === "always") {
+    parts.push(efforts.length ? `始终思考（${efforts.join("·")}）` : "始终思考");
+  } else if (thinking === "toggle") {
+    parts.push(efforts.length ? `思考（可切换 / ${efforts.join("·")}）` : "思考（可切换）");
+  }
+  return parts.length ? parts.join(" · ") : "基础文本模型";
+}
+function formatCatalogFreshness(status) {
+  if (!status || typeof status !== "object") return "模型库 · 待同步";
+  if (status.refreshing) return "模型库更新中…";
+  if (status.stale) return `模型库缓存已过期 · ${Number(status.modelCount) || 0} 项`;
+  const count = Number(status.modelCount) || 0;
+  const ts = status.checkedAt || status.retrievedAt;
+  if (!ts) return count ? `模型库 ${count} 项` : "模型库 · 待同步";
+  const parsed = Date.parse(ts);
+  if (!Number.isFinite(parsed)) return count ? `模型库 · ${count} 项` : "模型库已缓存";
+  const diffMin = Math.max(0, Math.floor((Date.now() - parsed) / 6e4));
+  let age = "刚刚更新";
+  if (diffMin >= 1440) age = `${Math.floor(diffMin / 1440)}天前`;
+  else if (diffMin >= 60) age = `${Math.floor(diffMin / 60)}小时前`;
+  else if (diffMin >= 1) age = `${diffMin}分钟前`;
+  return count ? `模型库 ${count} 项 · ${age}` : `模型库 · ${age}`;
+}
+async function loadModelSuggestion(core, model, signal) {
+  let baseSuggestion = null;
+  if (model?.provider && model?.qualifiedKey) {
+    const response = await core.request("providers.modelSuggestion", {
+      providerId: model.provider,
+      model: model.qualifiedKey
+    }, { signal });
+    if (response?.suggestion && Object.keys(response.suggestion).length > 0) {
+      baseSuggestion = response.suggestion;
+    }
+  }
+  const needsSmart = !baseSuggestion || baseSuggestion.thinking === true && !Array.isArray(baseSuggestion.support_efforts);
+  if (needsSmart) {
+    try {
+      const smart = await core.request("providers.resolveModelPreview", {
+        providerId: model?.provider || "",
+        modelId: model?.modelId || ""
+      }, { signal });
+      if (smart?.match?.suggestion && Object.keys(smart.match.suggestion).length > 0) {
+        return {
+          ...baseSuggestion,
+          ...smart.match.suggestion,
+          _sourceLabel: smart.match.sourceLabel || "多源公共模型库"
+        };
+      }
+    } catch {
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    }
+  }
+  return baseSuggestion ?? {};
+}
+var PREVIEW_MAX_BATCH_MODELS = 500;
+async function loadCatalogSuggestions(core, providerId, models, signal, connection = null) {
+  signal?.throwIfAborted();
+  const out = /* @__PURE__ */ Object.create(null);
+  if (providerId) {
+    const response = await core.request("providers.modelSuggestion", { providerId, models }, { signal });
+    signal?.throwIfAborted();
+    for (const [key, value] of Object.entries(response?.suggestions ?? {})) {
+      if (value && typeof value === "object" && Object.keys(value).length > 0) {
+        out[key] = value;
+      }
+    }
+  }
+  if (!connection) return out;
+  const prefix = providerId ? `${providerId}/` : "";
+  const bareIds = new Set(models.map((key) => key.startsWith(prefix) ? key.slice(prefix.length) : key));
+  const missingIds = [...bareIds].filter((id) => !out[id] && !out[prefix + id]);
+  for (let start = 0; start < missingIds.length; start += PREVIEW_MAX_BATCH_MODELS) {
+    let smart;
+    try {
+      smart = await core.request("providers.resolveModelPreview", {
+        providerId: providerId || "",
+        baseUrl: connection.baseUrl || "",
+        protocol: connection.type || "",
+        models: missingIds.slice(start, start + PREVIEW_MAX_BATCH_MODELS)
+      }, { signal });
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (providerId && start === 0 && ["PLUGIN_ACTION_UNKNOWN", "PLUGIN_CAPABILITY_DENIED"].includes(error?.code)) return out;
+      throw error;
+    }
+    signal?.throwIfAborted();
+    for (const [id, candidate] of Object.entries(smart?.matches ?? {})) {
+      if (candidate?.suggestion && Object.keys(candidate.suggestion).length > 0) {
+        out[id] = {
+          ...candidate.suggestion,
+          _sourceLabel: candidate.sourceLabel || "多源公共模型库",
+          _displayName: candidate.displayName || ""
+        };
+      }
+    }
+  }
+  return out;
+}
+async function loadModelPreviewCandidates(core, { providerId, baseUrl, protocol, modelId }, signal) {
+  const response = await core.request("providers.resolveModelPreview", {
+    providerId: providerId || "",
+    baseUrl: baseUrl || "",
+    protocol: protocol || "",
+    modelId: String(modelId ?? "").trim()
+  }, { signal });
+  const candidates = Array.isArray(response?.candidates) ? response.candidates : [];
+  return {
+    match: response?.match ?? candidates[0] ?? null,
+    candidates,
+    catalogStatus: response?.catalogStatus ?? null
+  };
+}
+async function discoverUpstreamModels(core, { providerId, type, baseUrl, apiKey }, signal) {
+  return core.request("providers.discoverModels", {
+    providerId: providerId || "",
+    type: type || "",
+    baseUrl: baseUrl || "",
+    apiKey: apiKey || ""
+  }, { signal });
+}
+async function loadCatalogStatus(core, signal) {
+  return core.request("providers.catalogStatus", {}, { signal });
+}
+async function refreshPublicCatalog(core, signal) {
+  return core.request("providers.catalogRefresh", {}, { signal });
+}
+function describeSuggestion(applied, comparison) {
+  const source = applied.sourceLabel || "models.dev 公共模型目录";
+  const details = comparison.length ? comparison.join("；") : "建议与当前值一致";
+  const limits = applied.skippedOutput ? "。建议的输出上限高于上下文，仍使用原值" : "";
+  return `来源：${source}。${details}${limits}。`;
+}
+
+// plugins/build/shared/dom.js
+function observeTheme(ctx, root, applyScheme = () => {
+}) {
+  const applyTheme = (theme) => {
+    const scheme = theme?.scheme === "dark" ? "dark" : "light";
+    root.dataset.ekdpScheme = scheme;
+    root.dataset.colorScheme = scheme;
+    applyScheme(scheme);
+  };
+  applyTheme(ctx.ui?.theme?.());
+  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
+  return () => themeSub?.dispose?.();
+}
+
 // plugins/model-config-src/src/styles/models.css
-var models_default = '.ekdp-mc-root {\n  --ekdp-bg: var(--color-bg, #ffffff);\n  --ekdp-bg-secondary: var(--color-bg-secondary, var(--panel, #f5f5f5));\n  --ekdp-surface: var(--color-surface, #ffffff);\n  --ekdp-text: var(--color-text, rgba(0, 0, 0, 0.9));\n  --ekdp-text-secondary: var(--color-text-secondary, #626262);\n  --ekdp-text-muted: var(--color-text-muted, #686868);\n  --ekdp-line: var(--color-line, rgba(0, 0, 0, 0.12));\n  --ekdp-border: var(--color-border, var(--color-line, rgba(0, 0, 0, 0.16)));\n  --ekdp-hover: var(--color-hover, rgba(0, 0, 0, 0.05));\n  --ekdp-accent: var(--color-accent, var(--blue, #1783ff));\n  --ekdp-success: var(--color-success, #27865a);\n  --ekdp-warning: var(--color-warning, #b4761f);\n  --ekdp-danger: var(--color-danger, #c64b52);\n  --ekdp-radius-sm: var(--radius-sm, 6px);\n  --ekdp-radius-md: var(--radius-md, 8px);\n  --ekdp-radius-lg: var(--radius-lg, 12px);\n  --ekdp-font-ui: var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", sans-serif);\n  --ekdp-font-mono: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);\n  --ekdp-text-xs: var(--text-xs, 11.5px);\n  --ekdp-text-sm: var(--text-sm, 12.5px);\n  --ekdp-text-md: var(--text-md, 14px);\n  --ekdp-space-1: var(--space-1, 4px);\n  --ekdp-space-2: var(--space-2, 8px);\n  --ekdp-space-3: var(--space-3, 12px);\n  color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: var(--ekdp-text-sm); line-height: 1.5;\n  display: flex; flex-direction: column; gap: var(--ekdp-space-3); box-sizing: border-box; width: 100%;\n  outline: none;\n}\n.ekdp-mc-root:is([data-ekdp-scheme="dark"], [data-color-scheme="dark"]),\n:is(html[data-color-scheme="dark"], [data-color-scheme="dark"], [data-ekdp-scheme="dark"]) .ekdp-mc-root {\n  --ekdp-bg: var(--color-bg, #121212);\n  --ekdp-bg-secondary: var(--color-bg-secondary, var(--panel2, #1a1a1a));\n  --ekdp-surface: var(--color-surface, var(--panel, #1b1b1b));\n  --ekdp-text: var(--color-text, rgba(255, 255, 255, 0.9));\n  --ekdp-text-secondary: var(--color-text-secondary, #b4b4b4);\n  --ekdp-text-muted: var(--color-text-muted, #8f8f8f);\n  --ekdp-line: var(--color-line, rgba(255, 255, 255, 0.12));\n  --ekdp-border: var(--color-border, var(--color-line, rgba(255, 255, 255, 0.16)));\n  --ekdp-hover: var(--color-hover, rgba(255, 255, 255, 0.06));\n  --ekdp-accent: var(--color-accent, var(--blue, #4da3ff));\n  --ekdp-success: var(--color-success, #67ca8c);\n  --ekdp-warning: var(--color-warning, #e3b654);\n  --ekdp-danger: var(--color-danger, #ff8a8c);\n}\n.ekdp-mc-root *, .ekdp-mc-root *::before, .ekdp-mc-root *::after { box-sizing: border-box; }\n.ekdp-mc-root .ekdp-p-btn {\n  display: inline-flex; align-items: center; justify-content: center; gap: 5px;\n  min-height: 28px; padding: 0 10px; border-radius: var(--ekdp-radius-sm, 6px);\n  border: 1px solid var(--ekdp-border); background: var(--ekdp-surface); color: var(--ekdp-text);\n  font-family: var(--ekdp-font-ui); font-size: var(--ekdp-text-xs); font-weight: 500; line-height: 1;\n  white-space: nowrap; flex-shrink: 0; cursor: pointer;\n  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, opacity 0.12s ease;\n}\n.ekdp-mc-root .ekdp-p-btn:hover:not(:disabled) {\n  background: var(--ekdp-hover);\n  border-color: color-mix(in srgb, var(--ekdp-text) 22%, transparent);\n}\n.ekdp-mc-root .ekdp-p-btn.ekdp-p-btn-primary { border-color: transparent; background: var(--ekdp-accent); color: #ffffff; }\n.ekdp-mc-root .ekdp-p-btn.ekdp-p-btn-primary:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--ekdp-accent) 88%, #000000); color: #ffffff; }\n.ekdp-mc-root .ekdp-p-btn.ekdp-p-btn-ghost { border-color: transparent; background: transparent; color: var(--ekdp-text-secondary); }\n.ekdp-mc-root .ekdp-p-btn.ekdp-p-btn-ghost:hover:not(:disabled) { border-color: transparent; background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-mc-root.is-focused { box-shadow: 0 0 0 2px var(--ekdp-accent); border-radius: var(--ekdp-radius-lg); }\n.ekdp-mc-header { display: flex; align-items: flex-start; gap: var(--ekdp-space-3); }\n.ekdp-mc-header-actions { display: flex; align-items: center; gap: var(--ekdp-space-2); flex-shrink: 0; }\n.ekdp-mc-heading { gap: 3px; min-width: 0; flex: 1 1 220px; }\n.ekdp-mc-title-row { gap: var(--ekdp-space-2); }\n.ekdp-mc-title { margin: 0; font-size: var(--ekdp-text-md); font-weight: 600; color: var(--ekdp-text); }\n.ekdp-mc-subtitle { margin: 0; font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); }\n.ekdp-mc-toolbar { gap: var(--ekdp-space-2); }\n.ekdp-mc-search-wrap { flex: 1 1 200px; min-width: 160px; }\n.ekdp-mc-filter-wrap { flex: 0 1 180px; min-width: 136px; }\n.ekdp-mc-toolbar-actions { gap: var(--ekdp-space-2); flex-shrink: 0; }\n.ekdp-mc-banner { gap: var(--ekdp-space-2); border: 1px solid var(--ekdp-border); font-size: var(--ekdp-text-xs); }\n.ekdp-mc-banner--dirty { border-color: var(--ekdp-warning); }\n.ekdp-mc-banner--error { border-color: var(--ekdp-danger); }\n.ekdp-mc-banner--success { border-color: var(--ekdp-success); }\n.ekdp-mc-banner-copy { gap: var(--ekdp-space-2); min-width: 0; flex: 1 1 200px; }\n.ekdp-mc-banner-actions { gap: var(--ekdp-space-2); flex-shrink: 0; }\n.ekdp-mc-groups { gap: var(--ekdp-space-3); }\n.ekdp-mc-group.ekdp-p-card { overflow: hidden; padding: 0; }\n.ekdp-mc-group-head {\n  gap: var(--ekdp-space-2); padding: 9px 12px; background: var(--ekdp-bg-secondary);\n  border-bottom: 1px solid var(--ekdp-line);\n}\n.ekdp-mc-group-title { gap: var(--ekdp-space-2); min-width: 0; }\n.ekdp-mc-provider-name {\n  font-family: var(--ekdp-font-mono); font-size: var(--ekdp-text-sm); font-weight: 600; color: var(--ekdp-text);\n  word-break: break-all;\n}\n.ekdp-mc-group-meta { gap: 6px; }\n.ekdp-mc-item { border-top: 1px solid var(--ekdp-line); }\n.ekdp-mc-item:first-child { border-top: 0; }\n.ekdp-mc-item.is-expanded > .ekdp-mc-item-row { background: var(--ekdp-bg-secondary); }\n.ekdp-mc-item-row {\n  width: 100%; gap: var(--ekdp-space-2); padding: 10px 12px; border: 0; background: transparent; color: inherit;\n  font: inherit; text-align: left; cursor: pointer; transition: background-color 0.12s ease;\n}\n.ekdp-mc-item-row:hover { background: var(--ekdp-hover); }\n.ekdp-mc-item-row:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: -2px; }\n.ekdp-mc-item-main { gap: 2px; min-width: 0; flex: 1 1 180px; }\n.ekdp-mc-item-name-line { gap: 6px; min-width: 0; }\n.ekdp-mc-item-name { font-weight: 600; color: var(--ekdp-text); word-break: break-word; }\n.ekdp-mc-item-id {\n  font-family: var(--ekdp-font-mono); font-size: var(--ekdp-text-xs); color: var(--ekdp-text-muted);\n  word-break: break-all;\n}\n.ekdp-mc-dirty-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--ekdp-warning); flex-shrink: 0; }\n.ekdp-mc-item-summary { gap: 6px; justify-content: flex-end; flex-shrink: 0; max-width: 55%; }\n.ekdp-mc-tag { line-height: 1.35; border: 1px solid var(--ekdp-line); font-variant-numeric: tabular-nums; white-space: nowrap; }\n.ekdp-mc-tag--accent { border-color: color-mix(in srgb, var(--ekdp-accent) 35%, transparent); }\n.ekdp-mc-chevron {\n  display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px;\n  color: var(--ekdp-text-muted); transition: transform 0.14s ease; flex-shrink: 0;\n}\n.ekdp-mc-item.is-expanded .ekdp-mc-chevron { transform: rotate(180deg); }\n.ekdp-mc-editor { padding: 12px 14px 14px; border-top: 1px dashed var(--ekdp-line); background: var(--ekdp-bg); gap: 12px; }\n.ekdp-mc-quick-card { gap: var(--ekdp-space-3); }\n.ekdp-mc-quick-copy { gap: 2px; min-width: 0; flex: 1 1 200px; }\n.ekdp-mc-quick-title { font-weight: 600; font-size: var(--ekdp-text-sm); color: var(--ekdp-text); }\n.ekdp-mc-quick-meta { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); }\n\n/* Provider table and shared editor */\n.pf .pmt[data-ekdp-mc-table="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n:is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n  grid-template-columns: minmax(0, 1.32fr) minmax(0, .66fr) minmax(0, .96fr) 26px 120px;\n  row-gap: 8px;\n  align-items: center;\n}\n.pf .pmt[data-ekdp-mc-table="1"][data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n:is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"][data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n  grid-template-columns: 22px minmax(0, 1.32fr) minmax(0, .66fr) minmax(0, .96fr) 26px 120px;\n}\n.pf .pmt[data-ekdp-mc-table="1"][data-ekdp-mc-cols="3"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n:is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"][data-ekdp-mc-cols="3"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n  grid-template-columns: minmax(0, 1.45fr) minmax(0, .82fr) 26px 120px;\n}\n.pf .pmt[data-ekdp-mc-table="1"][data-ekdp-mc-cols="3"][data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n:is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"][data-ekdp-mc-cols="3"][data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n  grid-template-columns: 22px minmax(0, 1.45fr) minmax(0, .82fr) 26px 120px;\n}\n@media (max-width: 720px) {\n  .pf .pmt[data-ekdp-mc-table="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n  :is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n    grid-template-columns: minmax(0, 1.15fr) minmax(0, .6fr) minmax(0, .85fr) 26px 104px;\n  }\n  .pf .pmt[data-ekdp-mc-table="1"][data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n  :is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"][data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n    grid-template-columns: 22px minmax(0, 1.15fr) minmax(0, .6fr) minmax(0, .85fr) 26px 104px;\n  }\n}\n@media (max-width: 600px) {\n  .pf .pmt[data-ekdp-mc-table="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n  :is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n    grid-template-columns: minmax(0, 1fr) auto;\n  }\n  .ekdp-mc-head-col, .ekdp-mc-head-sel { display: none !important; }\n}\n[data-ekdp-mc-mount][hidden], [data-ekdp-mc-mount] [hidden] { display: none !important; }\n.ekdp-mc-table-toolbar, .ekdp-mc-drawer, .ekdp-mc-row-btn, .ekdp-mc-row-readonly, .ekdp-mc-head-col, .ekdp-mc-sel {\n  --mc-text: var(--color-text, var(--ekdp-text, rgba(0, 0, 0, 0.9)));\n  --mc-muted: var(--color-text-muted, var(--ekdp-text-muted, #666666));\n  --mc-surface: var(--color-surface, var(--ekdp-surface, #f8f9fa));\n  --mc-bg: var(--color-bg, var(--ekdp-bg, #ffffff));\n  --mc-border: var(--color-border, var(--color-line, rgba(0, 0, 0, 0.16)));\n  --mc-border-soft: var(--color-line, rgba(0, 0, 0, 0.1));\n  --mc-hover: var(--color-hover, rgba(0, 0, 0, 0.05));\n  --mc-accent: var(--color-accent, var(--ekdp-accent, #1783ff));\n  --mc-accent-text: var(--color-accent, #1783ff);\n  --mc-accent-soft: color-mix(in srgb, var(--mc-accent) 13%, transparent);\n  --mc-success: var(--color-success, #0e7a38);\n  --mc-warning: var(--color-warning, #b4761f);\n  --mc-warning-bg: color-mix(in srgb, var(--mc-warning) 11%, transparent);\n  --mc-danger: var(--color-danger, #c64b52);\n  --mc-font: var(--font-ui, var(--ekdp-font-ui, system-ui, -apple-system, sans-serif));\n  --mc-mono: var(--font-mono, var(--ekdp-font-mono, ui-monospace, Menlo, monospace));\n  box-sizing: border-box;\n  font-family: var(--mc-font);\n}\n:is(html[data-color-scheme="dark"], [data-color-scheme="dark"], [data-ekdp-scheme="dark"]) :is(.ekdp-mc-table-toolbar, .ekdp-mc-drawer, .ekdp-mc-row-btn, .ekdp-mc-row-readonly, .ekdp-mc-head-col, .ekdp-mc-sel),\n:is(.ekdp-mc-table-toolbar, .ekdp-mc-drawer, .ekdp-mc-row-btn, .ekdp-mc-row-readonly, .ekdp-mc-head-col, .ekdp-mc-sel):is([data-ekdp-scheme="dark"], [data-color-scheme="dark"]) {\n  --mc-text: var(--color-text, var(--ekdp-text, rgba(255, 255, 255, 0.9)));\n  --mc-muted: var(--color-text-muted, var(--ekdp-text-muted, #9a9a9a));\n  --mc-surface: var(--color-surface, var(--ekdp-surface, #1d1f23));\n  --mc-bg: var(--color-bg, var(--ekdp-bg, #131518));\n  --mc-border: var(--color-border, var(--color-line, rgba(255, 255, 255, 0.16)));\n  --mc-border-soft: var(--color-line, rgba(255, 255, 255, 0.1));\n  --mc-hover: var(--color-hover, rgba(255, 255, 255, 0.07));\n  --mc-accent: var(--color-accent, #2e8eff);\n  --mc-accent-text: #6eb2ff;\n  --mc-accent-soft: color-mix(in srgb, var(--mc-accent) 18%, transparent);\n  --mc-success: var(--color-success, #67ca8c);\n  --mc-warning: var(--color-warning, #e3b654);\n  --mc-warning-bg: color-mix(in srgb, var(--mc-warning) 14%, transparent);\n  --mc-danger: var(--color-danger, #ff8a8c);\n}\n.ekdp-mc-drawer *, .ekdp-mc-drawer *::before, .ekdp-mc-drawer *::after { box-sizing: border-box; }\n.ekdp-mc-head-sel { display: inline-block; width: 22px; height: 1px; pointer-events: none; }\n.ekdp-mc-head-col {\n  display: inline-flex; align-items: center; justify-content: flex-start; min-width: 0;\n  font-size: 11.5px; font-weight: 500; color: var(--mc-muted); white-space: nowrap;\n  overflow: hidden; text-overflow: ellipsis; padding-left: 2px;\n}\n.ekdp-mc-table-toolbar {\n  display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap;\n  margin: 0 0 8px; color: var(--mc-text); -webkit-app-region: no-drag;\n}\n.ekdp-mc-tb-status { margin-right: auto; font-size: 12px; color: var(--mc-muted); min-width: 0; overflow-wrap: anywhere; }\n.ekdp-mc-tb-status[data-tone="ok"] { color: var(--mc-success); }\n.ekdp-mc-tb-status[data-tone="error"] { color: var(--mc-danger); }\n.ekdp-mc-sel { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 28px; cursor: pointer; flex: none; }\n.ekdp-mc-sel[data-empty="1"] { visibility: hidden; pointer-events: none; }\n.ekdp-mc-sel-input {\n  appearance: none; -webkit-appearance: none; width: 16px; height: 16px; margin: 0; padding: 0;\n  border: 1px solid var(--mc-border); border-radius: 5px; background: var(--mc-bg);\n  cursor: pointer; position: relative; flex: none; transition: border-color .12s ease, background .12s ease;\n}\n.ekdp-mc-sel-input:hover:not(:disabled) { border-color: var(--mc-accent); }\n.ekdp-mc-sel-input:checked { border-color: var(--mc-accent); background: var(--mc-accent); }\n.ekdp-mc-sel-input:checked::after {\n  content: ""; position: absolute; left: 4px; top: 1px; width: 5px; height: 9px;\n  border: solid #fff; border-width: 0 1.8px 1.8px 0; transform: rotate(42deg);\n}\n.ekdp-mc-sel-input:focus-visible { outline: 2px solid var(--mc-accent); outline-offset: 2px; }\n.ekdp-mc-tb-btn, .ekdp-mc-row-btn {\n  display: inline-flex; align-items: center; justify-content: center; gap: 4px; flex: none;\n  height: 28px; padding: 0 9px; border: 1px solid var(--mc-border); border-radius: 7px;\n  background: var(--mc-surface); color: var(--mc-text); font-family: var(--mc-font);\n  font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer;\n  -webkit-app-region: no-drag; transition: border-color .14s ease, background .14s ease, color .14s ease;\n}\n.ekdp-mc-tb-btn:hover:not(:disabled), .ekdp-mc-row-btn:hover:not(:disabled) {\n  border-color: color-mix(in srgb, var(--mc-accent) 65%, transparent);\n  background: var(--mc-accent-soft); color: var(--mc-accent-text);\n}\n.ekdp-mc-tb-btn[aria-expanded="true"], .ekdp-mc-row-btn[aria-expanded="true"] {\n  border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text);\n}\n.ekdp-mc-tb-btn:disabled, .ekdp-mc-row-btn:disabled { opacity: .48; cursor: not-allowed; }\n.ekdp-mc-tb-btn:focus-visible, .ekdp-mc-row-btn:focus-visible { outline: 2px solid var(--mc-accent); outline-offset: 2px; }\n.ekdp-mc-tb-btn--compact { height: 25px; padding: 0 8px; font-size: 11.5px; }\n.ekdp-mc-row-btn { height: 32px; width: 100%; min-width: 0; padding: 0 8px; overflow: hidden; }\n.ekdp-mc-row-btn-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-mc-row-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--mc-accent); flex: none; }\n.ekdp-mc-row-caret { display: inline-flex; flex: none; transition: transform .16s ease; }\n.ekdp-mc-row-btn[aria-expanded="true"] .ekdp-mc-row-caret { transform: rotate(180deg); }\n.ekdp-mc-row-readonly {\n  display: inline-flex; align-items: center; justify-content: center; height: 32px; width: 100%;\n  min-width: 0; padding: 0 8px; border: 1px dashed var(--mc-border-soft); border-radius: 7px;\n  background: transparent; color: var(--mc-muted); font-size: 11.5px; white-space: nowrap;\n  overflow: hidden; text-overflow: ellipsis; user-select: none;\n}\n.ekdp-mc-drawer {\n  grid-column: 1 / -1; display: flex; flex-direction: column; gap: 12px;\n  margin: 2px 0 6px; padding: 13px 14px; border: 1px solid var(--mc-border); border-radius: 10px;\n  background: var(--mc-surface); color: var(--mc-text); font-size: 12.5px; line-height: 1.5;\n  cursor: default; -webkit-app-region: no-drag; min-width: 0;\n}\n.ekdp-mc-drawer[data-ekdp-mc-batch="1"] { margin: 0 0 10px; }\n.ekdp-mc-d-head {\n  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;\n  padding-bottom: 9px; border-bottom: 1px solid var(--mc-border-soft);\n}\n.ekdp-mc-d-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }\n.ekdp-mc-d-name { font-size: 12.5px; font-weight: 600; color: var(--mc-text); }\n.ekdp-mc-d-id { font-family: var(--mc-mono); font-size: 11.5px; color: var(--mc-muted); overflow-wrap: anywhere; }\n.ekdp-mc-d-suggest { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }\n.ekdp-mc-d-body { display: flex; flex-direction: column; gap: 12px; min-width: 0; }\n.ekdp-mc-d-top { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); gap: 12px 18px; align-items: start; }\n@media (max-width: 620px) { .ekdp-mc-d-top { grid-template-columns: 1fr; } }\n.ekdp-mc-d-sec { display: flex; flex-direction: column; gap: 6px; min-width: 0; }\n.ekdp-mc-d-label { font-size: 11.5px; font-weight: 600; color: var(--mc-muted); }\n.ekdp-mc-d-pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }\n.ekdp-mc-d-pill {\n  display: inline-flex; align-items: center; gap: 6px; height: 27px; padding: 0 10px;\n  border: 1px solid var(--mc-border); border-radius: 7px; background: var(--mc-bg);\n  color: var(--mc-text); font: inherit; font-size: 12px; font-weight: 500; line-height: 1;\n  white-space: nowrap; flex-shrink: 0; cursor: pointer;\n  transition: border-color .12s ease, background .12s ease, color .12s ease;\n}\n.ekdp-mc-d-pill:hover:not(:disabled) { border-color: color-mix(in srgb, var(--mc-accent) 55%, transparent); background: var(--mc-hover); }\n.ekdp-mc-d-pill[aria-pressed="true"] {\n  border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-d-pill[data-kind="mode"][data-mode="none"][aria-pressed="true"] {\n  border-color: var(--mc-border); background: var(--mc-hover); color: var(--mc-text);\n}\n.ekdp-mc-d-pill:disabled { opacity: .45; cursor: not-allowed; }\n.ekdp-mc-d-pill:focus-visible { outline: 2px solid var(--mc-accent); outline-offset: 2px; }\n.ekdp-mc-d-dot { width: 6px; height: 6px; border-radius: 50%; background: color-mix(in srgb, currentColor 32%, transparent); }\n.ekdp-mc-d-pill[aria-pressed="true"] .ekdp-mc-d-dot { background: currentColor; }\n.ekdp-mc-d-div { width: 1px; height: 16px; margin: 0 2px; background: var(--mc-border-soft); }\n.ekdp-mc-d-limits { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }\n@media (max-width: 560px) { .ekdp-mc-d-limits { grid-template-columns: 1fr; } }\n.ekdp-mc-d-input {\n  width: 100%; min-width: 0; height: 30px; padding: 0 10px; border: 1px solid var(--mc-border);\n  border-radius: 7px; background: var(--mc-bg); color: var(--mc-text); font: inherit;\n  font-size: 12.5px; font-variant-numeric: tabular-nums; outline: none;\n  transition: border-color .12s ease, box-shadow .12s ease;\n}\n.ekdp-mc-d-input:focus { border-color: var(--mc-accent); box-shadow: 0 0 0 2px var(--mc-accent-soft); }\n.ekdp-mc-d-input[aria-invalid="true"] { border-color: var(--mc-danger); }\n.ekdp-mc-d-input:disabled { opacity: .5; cursor: not-allowed; }\n.ekdp-mc-d-presets { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }\n.ekdp-mc-d-preset {\n  height: 22px; padding: 0 8px; border: 1px solid var(--mc-border); border-radius: 999px;\n  background: transparent; color: var(--mc-muted); font: inherit; font-size: 11px; font-weight: 500;\n  font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; cursor: pointer;\n  transition: border-color .12s ease, background .12s ease, color .12s ease;\n}\n.ekdp-mc-d-preset:hover:not(:disabled) { border-color: var(--mc-accent); color: var(--mc-text); }\n.ekdp-mc-d-preset[aria-pressed="true"] {\n  border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-d-preset:disabled { opacity: .45; cursor: not-allowed; }\n.ekdp-mc-d-meta { font-size: 11.5px; line-height: 1.4; margin: 0; color: var(--mc-muted); }\n.ekdp-mc-d-issue { font-size: 11.5px; line-height: 1.4; margin: 0; color: var(--mc-danger); }\n.ekdp-mc-d-notice {\n  padding: 8px 10px; border-radius: 7px; border: 1px solid var(--mc-border);\n  background: var(--mc-bg); color: var(--mc-muted); font-size: 12px; margin: 0;\n}\n.ekdp-mc-d-notice--warn {\n  border-color: color-mix(in srgb, var(--mc-warning) 50%, transparent);\n  background: var(--mc-warning-bg); color: var(--mc-text);\n}\n.ekdp-mc-d-foot {\n  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;\n  padding-top: 9px; border-top: 1px solid var(--mc-border-soft);\n}\n.ekdp-mc-d-status { margin-right: auto; font-size: 12px; color: var(--mc-muted); overflow-wrap: anywhere; }\n.ekdp-mc-d-status[data-tone="ok"] { color: var(--mc-success); }\n.ekdp-mc-d-status[data-tone="error"] { color: var(--mc-danger); }\n.ekdp-mc-d-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }\n.ekdp-mc-d-primary {\n  display: inline-flex; align-items: center; justify-content: center; gap: 4px;\n  height: 28px; padding: 0 13px; border: 0; border-radius: 7px; background: var(--mc-accent);\n  color: #fff; font-family: var(--mc-font); font-size: 12.5px; font-weight: 500;\n  white-space: nowrap; flex-shrink: 0; cursor: pointer;\n}\n.ekdp-mc-d-primary:hover:not(:disabled) { filter: brightness(0.95); }\n.ekdp-mc-d-primary:disabled { opacity: .48; cursor: not-allowed; }\n.ekdp-mc-d-quiet {\n  display: inline-flex; align-items: center; justify-content: center; gap: 4px;\n  height: 28px; padding: 0 11px; border: 1px solid var(--mc-border); border-radius: 7px;\n  background: transparent; color: var(--mc-text); font-family: var(--mc-font);\n  font-size: 12.5px; white-space: nowrap; flex-shrink: 0; cursor: pointer;\n}\n.ekdp-mc-d-quiet:hover:not(:disabled) { background: var(--mc-hover); }\n.ekdp-mc-d-quiet:disabled { opacity: .48; cursor: not-allowed; }\n@media (prefers-reduced-motion: reduce) {\n  .ekdp-mc-tb-btn, .ekdp-mc-row-btn, .ekdp-mc-row-caret, .ekdp-mc-d-pill, .ekdp-mc-d-input, .ekdp-mc-d-preset, .ekdp-mc-sel-input { transition: none; }\n}\n\n.ekdp-mc-root [hidden] { display: none !important; }\n.ekdp-mc-header { flex-wrap: wrap; justify-content: space-between; }\n.ekdp-mc-header-actions, .ekdp-mc-toolbar, .ekdp-mc-quick-card { display: flex; flex-wrap: wrap; align-items: center; }\n.ekdp-mc-header-actions { flex-shrink: 1; }\n.ekdp-mc-toolbar input, .ekdp-mc-toolbar select {\n  min-width: 0; min-height: 29px; padding: 3px 8px; border: 1px solid var(--ekdp-border);\n  border-radius: var(--ekdp-radius-sm); background: var(--ekdp-surface); color: var(--ekdp-text); font: inherit;\n}\n.ekdp-mc-toolbar input { flex: 1 1 170px; }\n.ekdp-mc-toolbar select { flex: 0 1 165px; max-width: 100%; }\n.ekdp-mc-root :is(.ekdp-p-btn, .ekdp-mc-toolbar input, .ekdp-mc-toolbar select):focus-visible {\n  outline: 2px solid var(--ekdp-accent); outline-offset: 2px;\n}\n.ekdp-mc-groups { display: grid; }\n.ekdp-mc-group { border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-md); }\n.ekdp-mc-group-head { margin: 0; }\n.ekdp-mc-item-row { display: flex; align-items: center; justify-content: space-between; }\n.ekdp-mc-item-main { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }\n.ekdp-mc-item-summary { color: var(--ekdp-text-secondary); font-variant-numeric: tabular-nums; text-align: right; }\n.ekdp-mc-quick-meta { margin: 0; }\n.ekdp-mc-subtitle[data-tone="error"] { color: var(--ekdp-danger); }\n.ekdp-mc-editor-form { display: grid; gap: 12px; min-width: 0; }\n.ekdp-mc-change-preview { padding: 7px 0; border-block: 1px solid var(--mc-border-soft); }\n.ekdp-mc-catalog-preview { flex: 1 1 100%; }\n.ekdp-mc-catalog-changes { margin: 0; padding-inline-start: 20px; color: var(--mc-text); overflow-wrap: anywhere; }\n.ekdp-mc-d-status { margin: 0 auto 0 0; }\n.ekdp-mc-d-input, .ekdp-mc-change-preview { font-variant-numeric: tabular-nums; }\n@media (max-width: 500px) {\n  .ekdp-mc-item-row { align-items: flex-start; flex-direction: column; }\n  .ekdp-mc-item-main, .ekdp-mc-item-summary { flex: initial; max-width: 100%; text-align: left; }\n}\n';
+var models_default = '.ekdp-mc-root {\n  --ekdp-bg: var(--color-bg, #ffffff);\n  --ekdp-bg-secondary: var(--color-bg-secondary, var(--panel, #f5f5f5));\n  --ekdp-surface: var(--color-surface, #ffffff);\n  --ekdp-text: var(--color-text, rgba(0, 0, 0, 0.9));\n  --ekdp-text-secondary: var(--color-text-secondary, #626262);\n  --ekdp-text-muted: var(--color-text-muted, #686868);\n  --ekdp-line: var(--color-line, rgba(0, 0, 0, 0.12));\n  --ekdp-border: var(--color-border, var(--color-line, rgba(0, 0, 0, 0.16)));\n  --ekdp-hover: var(--color-hover, rgba(0, 0, 0, 0.05));\n  --ekdp-accent: var(--color-accent, var(--blue, #1783ff));\n  --ekdp-success: var(--color-success, #27865a);\n  --ekdp-warning: var(--color-warning, #b4761f);\n  --ekdp-danger: var(--color-danger, #c64b52);\n  --ekdp-radius-sm: var(--radius-sm, 6px);\n  --ekdp-radius-md: var(--radius-md, 8px);\n  --ekdp-radius-lg: var(--radius-lg, 12px);\n  --ekdp-font-ui: var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", sans-serif);\n  --ekdp-font-mono: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);\n  --ekdp-text-xs: var(--text-xs, 11.5px);\n  --ekdp-text-sm: var(--text-sm, 12.5px);\n  --ekdp-text-md: var(--text-md, 14px);\n  --ekdp-space-1: var(--space-1, 4px);\n  --ekdp-space-2: var(--space-2, 8px);\n  --ekdp-space-3: var(--space-3, 12px);\n  color: var(--ekdp-text); font-family: var(--ekdp-font-ui); font-size: var(--ekdp-text-sm); line-height: 1.5;\n  display: flex; flex-direction: column; gap: var(--ekdp-space-3); box-sizing: border-box; width: 100%;\n  outline: none;\n}\n.ekdp-mc-root:is([data-ekdp-scheme="dark"], [data-color-scheme="dark"]),\n:is(html[data-color-scheme="dark"], [data-color-scheme="dark"], [data-ekdp-scheme="dark"]) .ekdp-mc-root {\n  --ekdp-bg: var(--color-bg, #121212);\n  --ekdp-bg-secondary: var(--color-bg-secondary, var(--panel2, #1a1a1a));\n  --ekdp-surface: var(--color-surface, var(--panel, #1b1b1b));\n  --ekdp-text: var(--color-text, rgba(255, 255, 255, 0.9));\n  --ekdp-text-secondary: var(--color-text-secondary, #b4b4b4);\n  --ekdp-text-muted: var(--color-text-muted, #8f8f8f);\n  --ekdp-line: var(--color-line, rgba(255, 255, 255, 0.12));\n  --ekdp-border: var(--color-border, var(--color-line, rgba(255, 255, 255, 0.16)));\n  --ekdp-hover: var(--color-hover, rgba(255, 255, 255, 0.06));\n  --ekdp-accent: var(--color-accent, var(--blue, #4da3ff));\n  --ekdp-success: var(--color-success, #67ca8c);\n  --ekdp-warning: var(--color-warning, #e3b654);\n  --ekdp-danger: var(--color-danger, #ff8a8c);\n}\n.ekdp-mc-root *, .ekdp-mc-root *::before, .ekdp-mc-root *::after { box-sizing: border-box; }\n.ekdp-mc-root .ekdp-p-btn {\n  display: inline-flex; align-items: center; justify-content: center; gap: 5px;\n  min-height: 28px; padding: 0 10px; border-radius: var(--ekdp-radius-sm, 6px);\n  border: 1px solid var(--ekdp-border); background: var(--ekdp-surface); color: var(--ekdp-text);\n  font-family: var(--ekdp-font-ui); font-size: var(--ekdp-text-xs); font-weight: 500; line-height: 1;\n  white-space: nowrap; flex-shrink: 0; cursor: pointer;\n  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, opacity 0.12s ease;\n}\n.ekdp-mc-root .ekdp-p-btn:hover:not(:disabled) {\n  background: var(--ekdp-hover);\n  border-color: color-mix(in srgb, var(--ekdp-text) 22%, transparent);\n}\n.ekdp-mc-root .ekdp-p-btn.ekdp-p-btn-primary { border-color: transparent; background: var(--ekdp-accent); color: #ffffff; }\n.ekdp-mc-root .ekdp-p-btn.ekdp-p-btn-primary:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--ekdp-accent) 88%, #000000); color: #ffffff; }\n.ekdp-mc-root .ekdp-p-btn.ekdp-p-btn-ghost { border-color: transparent; background: transparent; color: var(--ekdp-text-secondary); }\n.ekdp-mc-root .ekdp-p-btn.ekdp-p-btn-ghost:hover:not(:disabled) { border-color: transparent; background: var(--ekdp-hover); color: var(--ekdp-text); }\n.ekdp-mc-root.is-focused { box-shadow: 0 0 0 2px var(--ekdp-accent); border-radius: var(--ekdp-radius-lg); }\n.ekdp-mc-header { display: flex; align-items: flex-start; gap: var(--ekdp-space-3); }\n.ekdp-mc-header-actions { display: flex; align-items: center; gap: var(--ekdp-space-2); flex-shrink: 0; }\n.ekdp-mc-heading { gap: 3px; min-width: 0; flex: 1 1 220px; }\n.ekdp-mc-title-row { gap: var(--ekdp-space-2); }\n.ekdp-mc-title { margin: 0; font-size: var(--ekdp-text-md); font-weight: 600; color: var(--ekdp-text); }\n.ekdp-mc-subtitle { margin: 0; font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); }\n.ekdp-mc-toolbar { gap: var(--ekdp-space-2); }\n.ekdp-mc-search-wrap { flex: 1 1 200px; min-width: 160px; }\n.ekdp-mc-filter-wrap { flex: 0 1 180px; min-width: 136px; }\n.ekdp-mc-toolbar-actions { gap: var(--ekdp-space-2); flex-shrink: 0; }\n.ekdp-mc-banner { gap: var(--ekdp-space-2); border: 1px solid var(--ekdp-border); font-size: var(--ekdp-text-xs); }\n.ekdp-mc-banner--dirty { border-color: var(--ekdp-warning); }\n.ekdp-mc-banner--error { border-color: var(--ekdp-danger); }\n.ekdp-mc-banner--success { border-color: var(--ekdp-success); }\n.ekdp-mc-banner-copy { gap: var(--ekdp-space-2); min-width: 0; flex: 1 1 200px; }\n.ekdp-mc-banner-actions { gap: var(--ekdp-space-2); flex-shrink: 0; }\n.ekdp-mc-groups { gap: var(--ekdp-space-3); }\n.ekdp-mc-group.ekdp-p-card { overflow: hidden; padding: 0; }\n.ekdp-mc-group-head {\n  gap: var(--ekdp-space-2); padding: 9px 12px; background: var(--ekdp-bg-secondary);\n  border-bottom: 1px solid var(--ekdp-line);\n}\n.ekdp-mc-group-title { gap: var(--ekdp-space-2); min-width: 0; }\n.ekdp-mc-provider-name {\n  font-family: var(--ekdp-font-mono); font-size: var(--ekdp-text-sm); font-weight: 600; color: var(--ekdp-text);\n  word-break: break-all;\n}\n.ekdp-mc-group-meta { gap: 6px; }\n.ekdp-mc-item { border-top: 1px solid var(--ekdp-line); }\n.ekdp-mc-item:first-child { border-top: 0; }\n.ekdp-mc-item.is-expanded > .ekdp-mc-item-row { background: var(--ekdp-bg-secondary); }\n.ekdp-mc-item-row {\n  width: 100%; gap: var(--ekdp-space-2); padding: 10px 12px; border: 0; background: transparent; color: inherit;\n  font: inherit; text-align: left; cursor: pointer; transition: background-color 0.12s ease;\n}\n.ekdp-mc-item-row:hover { background: var(--ekdp-hover); }\n.ekdp-mc-item-row:focus-visible { outline: 2px solid var(--ekdp-accent); outline-offset: -2px; }\n.ekdp-mc-item-main { gap: 2px; min-width: 0; flex: 1 1 180px; }\n.ekdp-mc-item-name-line { gap: 6px; min-width: 0; }\n.ekdp-mc-item-name { font-weight: 600; color: var(--ekdp-text); word-break: break-word; }\n.ekdp-mc-item-id {\n  font-family: var(--ekdp-font-mono); font-size: var(--ekdp-text-xs); color: var(--ekdp-text-muted);\n  word-break: break-all;\n}\n.ekdp-mc-dirty-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--ekdp-warning); flex-shrink: 0; }\n.ekdp-mc-item-summary { gap: 6px; justify-content: flex-end; flex-shrink: 0; max-width: 55%; }\n.ekdp-mc-tag { line-height: 1.35; border: 1px solid var(--ekdp-line); font-variant-numeric: tabular-nums; white-space: nowrap; }\n.ekdp-mc-tag--accent { border-color: color-mix(in srgb, var(--ekdp-accent) 35%, transparent); }\n.ekdp-mc-chevron {\n  display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px;\n  color: var(--ekdp-text-muted); transition: transform 0.14s ease; flex-shrink: 0;\n}\n.ekdp-mc-item.is-expanded .ekdp-mc-chevron { transform: rotate(180deg); }\n.ekdp-mc-editor { padding: 12px 14px 14px; border-top: 1px dashed var(--ekdp-line); background: var(--ekdp-bg); gap: 12px; }\n.ekdp-mc-quick-card { gap: var(--ekdp-space-3); }\n.ekdp-mc-quick-copy { gap: 2px; min-width: 0; flex: 1 1 200px; }\n.ekdp-mc-quick-title { font-weight: 600; font-size: var(--ekdp-text-sm); color: var(--ekdp-text); }\n.ekdp-mc-quick-meta { font-size: var(--ekdp-text-xs); color: var(--ekdp-text-secondary); }\n\n/* Provider table and shared editor */\n.pf .pmt[data-ekdp-mc-table="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n:is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n  grid-template-columns: minmax(0, 1.32fr) minmax(0, .66fr) minmax(0, .96fr) 26px 120px;\n  row-gap: 8px;\n  align-items: center;\n}\n.pf .pmt[data-ekdp-mc-table="1"][data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n:is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"][data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n  grid-template-columns: 22px minmax(0, 1.32fr) minmax(0, .66fr) minmax(0, .96fr) 26px 120px;\n}\n.pf .pmt[data-ekdp-mc-table="1"][data-ekdp-mc-cols="3"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n:is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"][data-ekdp-mc-cols="3"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n  grid-template-columns: minmax(0, 1.45fr) minmax(0, .82fr) 26px 120px;\n}\n.pf .pmt[data-ekdp-mc-table="1"][data-ekdp-mc-cols="3"][data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n:is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"][data-ekdp-mc-cols="3"][data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n  grid-template-columns: 22px minmax(0, 1.45fr) minmax(0, .82fr) 26px 120px;\n}\n@media (max-width: 720px) {\n  .pf .pmt[data-ekdp-mc-table="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n  :is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n    grid-template-columns: minmax(0, 1.15fr) minmax(0, .6fr) minmax(0, .85fr) 26px 104px;\n  }\n  .pf .pmt[data-ekdp-mc-table="1"][data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n  :is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"][data-ekdp-mc-selecting="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n    grid-template-columns: 22px minmax(0, 1.15fr) minmax(0, .6fr) minmax(0, .85fr) 26px 104px;\n  }\n}\n@media (max-width: 600px) {\n  .pf .pmt[data-ekdp-mc-table="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]),\n  :is(.settings-dialog, .ui-dialog, [role="dialog"]) .pf .pmt[data-ekdp-mc-table="1"] :is(.pmt-grid.pmt-head, .pmt-grid[data-ekdp-mc-row="1"]) {\n    grid-template-columns: minmax(0, 1fr) auto;\n  }\n  .ekdp-mc-head-col, .ekdp-mc-head-sel { display: none !important; }\n}\n[data-ekdp-mc-mount][hidden], [data-ekdp-mc-mount] [hidden] { display: none !important; }\n.ekdp-mc-table-toolbar, .ekdp-mc-drawer, .ekdp-mc-row-btn, .ekdp-mc-row-readonly, .ekdp-mc-head-col, .ekdp-mc-sel {\n  --mc-text: var(--color-text, var(--ekdp-text, rgba(0, 0, 0, 0.9)));\n  --mc-muted: var(--color-text-muted, var(--ekdp-text-muted, #666666));\n  --mc-surface: var(--color-surface, var(--ekdp-surface, #f8f9fa));\n  --mc-bg: var(--color-bg, var(--ekdp-bg, #ffffff));\n  --mc-border: var(--color-border, var(--color-line, rgba(0, 0, 0, 0.16)));\n  --mc-border-soft: var(--color-line, rgba(0, 0, 0, 0.1));\n  --mc-hover: var(--color-hover, rgba(0, 0, 0, 0.05));\n  --mc-accent: var(--color-accent, var(--ekdp-accent, #1783ff));\n  --mc-accent-text: var(--color-accent, #1783ff);\n  --mc-accent-soft: color-mix(in srgb, var(--mc-accent) 13%, transparent);\n  --mc-success: var(--color-success, #0e7a38);\n  --mc-warning: var(--color-warning, #b4761f);\n  --mc-warning-bg: color-mix(in srgb, var(--mc-warning) 11%, transparent);\n  --mc-danger: var(--color-danger, #c64b52);\n  --mc-font: var(--font-ui, var(--ekdp-font-ui, system-ui, -apple-system, sans-serif));\n  --mc-mono: var(--font-mono, var(--ekdp-font-mono, ui-monospace, Menlo, monospace));\n  box-sizing: border-box;\n  font-family: var(--mc-font);\n}\n:is(html[data-color-scheme="dark"], [data-color-scheme="dark"], [data-ekdp-scheme="dark"]) :is(.ekdp-mc-table-toolbar, .ekdp-mc-drawer, .ekdp-mc-row-btn, .ekdp-mc-row-readonly, .ekdp-mc-head-col, .ekdp-mc-sel),\n:is(.ekdp-mc-table-toolbar, .ekdp-mc-drawer, .ekdp-mc-row-btn, .ekdp-mc-row-readonly, .ekdp-mc-head-col, .ekdp-mc-sel):is([data-ekdp-scheme="dark"], [data-color-scheme="dark"]) {\n  --mc-text: var(--color-text, var(--ekdp-text, rgba(255, 255, 255, 0.9)));\n  --mc-muted: var(--color-text-muted, var(--ekdp-text-muted, #9a9a9a));\n  --mc-surface: var(--color-surface, var(--ekdp-surface, #1d1f23));\n  --mc-bg: var(--color-bg, var(--ekdp-bg, #131518));\n  --mc-border: var(--color-border, var(--color-line, rgba(255, 255, 255, 0.16)));\n  --mc-border-soft: var(--color-line, rgba(255, 255, 255, 0.1));\n  --mc-hover: var(--color-hover, rgba(255, 255, 255, 0.07));\n  --mc-accent: var(--color-accent, #2e8eff);\n  --mc-accent-text: #6eb2ff;\n  --mc-accent-soft: color-mix(in srgb, var(--mc-accent) 18%, transparent);\n  --mc-success: var(--color-success, #67ca8c);\n  --mc-warning: var(--color-warning, #e3b654);\n  --mc-warning-bg: color-mix(in srgb, var(--mc-warning) 14%, transparent);\n  --mc-danger: var(--color-danger, #ff8a8c);\n}\n.ekdp-mc-drawer *, .ekdp-mc-drawer *::before, .ekdp-mc-drawer *::after { box-sizing: border-box; }\n.ekdp-mc-head-sel { display: inline-block; width: 22px; height: 1px; pointer-events: none; }\n.ekdp-mc-head-col {\n  display: inline-flex; align-items: center; justify-content: flex-start; min-width: 0;\n  font-size: 11.5px; font-weight: 500; color: var(--mc-muted); white-space: nowrap;\n  overflow: hidden; text-overflow: ellipsis; padding-left: 2px;\n}\n.ekdp-mc-table-toolbar {\n  display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap;\n  margin: 0 0 8px; color: var(--mc-text); -webkit-app-region: no-drag;\n}\n.ekdp-mc-tb-status { margin-right: auto; font-size: 12px; color: var(--mc-muted); min-width: 0; overflow-wrap: anywhere; }\n.ekdp-mc-tb-status[data-tone="ok"] { color: var(--mc-success); }\n.ekdp-mc-tb-status[data-tone="error"] { color: var(--mc-danger); }\n.ekdp-mc-sel { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 28px; cursor: pointer; flex: none; }\n.ekdp-mc-sel[data-empty="1"] { visibility: hidden; pointer-events: none; }\n.ekdp-mc-sel-input {\n  appearance: none; -webkit-appearance: none; width: 16px; height: 16px; margin: 0; padding: 0;\n  border: 1px solid var(--mc-border); border-radius: 5px; background: var(--mc-bg);\n  cursor: pointer; position: relative; flex: none; transition: border-color .12s ease, background .12s ease;\n}\n.ekdp-mc-sel-input:hover:not(:disabled) { border-color: var(--mc-accent); }\n.ekdp-mc-sel-input:checked { border-color: var(--mc-accent); background: var(--mc-accent); }\n.ekdp-mc-sel-input:checked::after {\n  content: ""; position: absolute; left: 4px; top: 1px; width: 5px; height: 9px;\n  border: solid #fff; border-width: 0 1.8px 1.8px 0; transform: rotate(42deg);\n}\n.ekdp-mc-sel-input:focus-visible { outline: 2px solid var(--mc-accent); outline-offset: 2px; }\n.ekdp-mc-tb-btn, .ekdp-mc-row-btn {\n  display: inline-flex; align-items: center; justify-content: center; gap: 4px; flex: none;\n  height: 28px; padding: 0 9px; border: 1px solid var(--mc-border); border-radius: 7px;\n  background: var(--mc-surface); color: var(--mc-text); font-family: var(--mc-font);\n  font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer;\n  -webkit-app-region: no-drag; transition: border-color .14s ease, background .14s ease, color .14s ease;\n}\n.ekdp-mc-tb-btn:hover:not(:disabled), .ekdp-mc-row-btn:hover:not(:disabled) {\n  border-color: color-mix(in srgb, var(--mc-accent) 65%, transparent);\n  background: var(--mc-accent-soft); color: var(--mc-accent-text);\n}\n.ekdp-mc-tb-btn[aria-expanded="true"], .ekdp-mc-row-btn[aria-expanded="true"] {\n  border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text);\n}\n.ekdp-mc-tb-btn:disabled, .ekdp-mc-row-btn:disabled { opacity: .48; cursor: not-allowed; }\n.ekdp-mc-tb-btn:focus-visible, .ekdp-mc-row-btn:focus-visible { outline: 2px solid var(--mc-accent); outline-offset: 2px; }\n.ekdp-mc-tb-btn--compact { height: 25px; padding: 0 8px; font-size: 11.5px; }\n.ekdp-mc-row-btn { height: 32px; width: 100%; min-width: 0; padding: 0 8px; overflow: hidden; }\n.ekdp-mc-row-btn-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.ekdp-mc-row-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--mc-accent); flex: none; }\n.ekdp-mc-row-caret { display: inline-flex; flex: none; transition: transform .16s ease; }\n.ekdp-mc-row-btn[aria-expanded="true"] .ekdp-mc-row-caret { transform: rotate(180deg); }\n.ekdp-mc-row-readonly {\n  display: inline-flex; align-items: center; justify-content: center; height: 32px; width: 100%;\n  min-width: 0; padding: 0 8px; border: 1px dashed var(--mc-border-soft); border-radius: 7px;\n  background: transparent; color: var(--mc-muted); font-size: 11.5px; white-space: nowrap;\n  overflow: hidden; text-overflow: ellipsis; user-select: none;\n}\n.ekdp-mc-drawer {\n  grid-column: 1 / -1; display: flex; flex-direction: column; gap: 12px;\n  margin: 2px 0 6px; padding: 13px 14px; border: 1px solid var(--mc-border); border-radius: 10px;\n  background: var(--mc-surface); color: var(--mc-text); font-size: 12.5px; line-height: 1.5;\n  cursor: default; -webkit-app-region: no-drag; min-width: 0;\n}\n.ekdp-mc-drawer[data-ekdp-mc-batch="1"] { margin: 0 0 10px; }\n.ekdp-mc-d-head {\n  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;\n  padding-bottom: 9px; border-bottom: 1px solid var(--mc-border-soft);\n}\n.ekdp-mc-d-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }\n.ekdp-mc-d-name { font-size: 12.5px; font-weight: 600; color: var(--mc-text); }\n.ekdp-mc-d-id { font-family: var(--mc-mono); font-size: 11.5px; color: var(--mc-muted); overflow-wrap: anywhere; }\n.ekdp-mc-d-suggest { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }\n.ekdp-mc-d-body { display: flex; flex-direction: column; gap: 12px; min-width: 0; }\n.ekdp-mc-d-top { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); gap: 12px 18px; align-items: start; }\n@media (max-width: 620px) { .ekdp-mc-d-top { grid-template-columns: 1fr; } }\n.ekdp-mc-d-sec { display: flex; flex-direction: column; gap: 6px; min-width: 0; }\n.ekdp-mc-d-label { font-size: 11.5px; font-weight: 600; color: var(--mc-muted); }\n.ekdp-mc-d-pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }\n.ekdp-mc-d-pill {\n  display: inline-flex; align-items: center; gap: 6px; height: 27px; padding: 0 10px;\n  border: 1px solid var(--mc-border); border-radius: 7px; background: var(--mc-bg);\n  color: var(--mc-text); font: inherit; font-size: 12px; font-weight: 500; line-height: 1;\n  white-space: nowrap; flex-shrink: 0; cursor: pointer;\n  transition: border-color .12s ease, background .12s ease, color .12s ease;\n}\n.ekdp-mc-d-pill:hover:not(:disabled) { border-color: color-mix(in srgb, var(--mc-accent) 55%, transparent); background: var(--mc-hover); }\n.ekdp-mc-d-pill[aria-pressed="true"] {\n  border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-d-pill[data-kind="mode"][data-mode="none"][aria-pressed="true"] {\n  border-color: var(--mc-border); background: var(--mc-hover); color: var(--mc-text);\n}\n.ekdp-mc-d-pill:disabled { opacity: .45; cursor: not-allowed; }\n.ekdp-mc-d-pill:focus-visible { outline: 2px solid var(--mc-accent); outline-offset: 2px; }\n.ekdp-mc-d-dot { width: 6px; height: 6px; border-radius: 50%; background: color-mix(in srgb, currentColor 32%, transparent); }\n.ekdp-mc-d-pill[aria-pressed="true"] .ekdp-mc-d-dot { background: currentColor; }\n.ekdp-mc-d-div { width: 1px; height: 16px; margin: 0 2px; background: var(--mc-border-soft); }\n.ekdp-mc-d-limits { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }\n@media (max-width: 560px) { .ekdp-mc-d-limits { grid-template-columns: 1fr; } }\n.ekdp-mc-d-input {\n  width: 100%; min-width: 0; height: 30px; padding: 0 10px; border: 1px solid var(--mc-border);\n  border-radius: 7px; background: var(--mc-bg); color: var(--mc-text); font: inherit;\n  font-size: 12.5px; font-variant-numeric: tabular-nums; outline: none;\n  transition: border-color .12s ease, box-shadow .12s ease;\n}\n.ekdp-mc-d-input:focus { border-color: var(--mc-accent); box-shadow: 0 0 0 2px var(--mc-accent-soft); }\n.ekdp-mc-d-input[aria-invalid="true"] { border-color: var(--mc-danger); }\n.ekdp-mc-d-input:disabled { opacity: .5; cursor: not-allowed; }\n.ekdp-mc-d-presets { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }\n.ekdp-mc-d-preset {\n  height: 22px; padding: 0 8px; border: 1px solid var(--mc-border); border-radius: 999px;\n  background: transparent; color: var(--mc-muted); font: inherit; font-size: 11px; font-weight: 500;\n  font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; cursor: pointer;\n  transition: border-color .12s ease, background .12s ease, color .12s ease;\n}\n.ekdp-mc-d-preset:hover:not(:disabled) { border-color: var(--mc-accent); color: var(--mc-text); }\n.ekdp-mc-d-preset[aria-pressed="true"] {\n  border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-d-preset:disabled { opacity: .45; cursor: not-allowed; }\n.ekdp-mc-d-meta { font-size: 11.5px; line-height: 1.4; margin: 0; color: var(--mc-muted); }\n.ekdp-mc-d-issue { font-size: 11.5px; line-height: 1.4; margin: 0; color: var(--mc-danger); }\n.ekdp-mc-d-notice {\n  padding: 8px 10px; border-radius: 7px; border: 1px solid var(--mc-border);\n  background: var(--mc-bg); color: var(--mc-muted); font-size: 12px; margin: 0;\n}\n.ekdp-mc-d-notice--warn {\n  border-color: color-mix(in srgb, var(--mc-warning) 50%, transparent);\n  background: var(--mc-warning-bg); color: var(--mc-text);\n}\n.ekdp-mc-d-foot {\n  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;\n  padding-top: 9px; border-top: 1px solid var(--mc-border-soft);\n}\n.ekdp-mc-d-status { margin-right: auto; font-size: 12px; color: var(--mc-muted); overflow-wrap: anywhere; }\n.ekdp-mc-d-status[data-tone="ok"] { color: var(--mc-success); }\n.ekdp-mc-d-status[data-tone="error"] { color: var(--mc-danger); }\n.ekdp-mc-d-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }\n.ekdp-mc-d-primary {\n  display: inline-flex; align-items: center; justify-content: center; gap: 4px;\n  height: 28px; padding: 0 13px; border: 0; border-radius: 7px; background: var(--mc-accent);\n  color: #fff; font-family: var(--mc-font); font-size: 12.5px; font-weight: 500;\n  white-space: nowrap; flex-shrink: 0; cursor: pointer;\n}\n.ekdp-mc-d-primary:hover:not(:disabled) { filter: brightness(0.95); }\n.ekdp-mc-d-primary:disabled { opacity: .48; cursor: not-allowed; }\n.ekdp-mc-d-quiet {\n  display: inline-flex; align-items: center; justify-content: center; gap: 4px;\n  height: 28px; padding: 0 11px; border: 1px solid var(--mc-border); border-radius: 7px;\n  background: transparent; color: var(--mc-text); font-family: var(--mc-font);\n  font-size: 12.5px; white-space: nowrap; flex-shrink: 0; cursor: pointer;\n}\n.ekdp-mc-d-quiet:hover:not(:disabled) { background: var(--mc-hover); }\n.ekdp-mc-d-quiet:disabled { opacity: .48; cursor: not-allowed; }\n@media (prefers-reduced-motion: reduce) {\n  .ekdp-mc-tb-btn, .ekdp-mc-row-btn, .ekdp-mc-row-caret, .ekdp-mc-d-pill, .ekdp-mc-d-input, .ekdp-mc-d-preset, .ekdp-mc-sel-input { transition: none; }\n}\n\n.ekdp-mc-root [hidden] { display: none !important; }\n.ekdp-mc-header { flex-wrap: wrap; justify-content: space-between; }\n.ekdp-mc-header-actions, .ekdp-mc-toolbar, .ekdp-mc-quick-card { display: flex; flex-wrap: wrap; align-items: center; }\n.ekdp-mc-header-actions { flex-shrink: 1; }\n.ekdp-mc-toolbar input, .ekdp-mc-toolbar select {\n  min-width: 0; min-height: 29px; padding: 3px 8px; border: 1px solid var(--ekdp-border);\n  border-radius: var(--ekdp-radius-sm); background: var(--ekdp-surface); color: var(--ekdp-text); font: inherit;\n}\n.ekdp-mc-toolbar input { flex: 1 1 170px; }\n.ekdp-mc-toolbar select { flex: 0 1 165px; max-width: 100%; }\n.ekdp-mc-root :is(.ekdp-p-btn, .ekdp-mc-toolbar input, .ekdp-mc-toolbar select):focus-visible {\n  outline: 2px solid var(--ekdp-accent); outline-offset: 2px;\n}\n.ekdp-mc-groups { display: grid; }\n.ekdp-mc-group { border: 1px solid var(--ekdp-line); border-radius: var(--ekdp-radius-md); }\n.ekdp-mc-group-head { margin: 0; }\n.ekdp-mc-item-row { display: flex; align-items: center; justify-content: space-between; }\n.ekdp-mc-item-main { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }\n.ekdp-mc-item-summary { color: var(--ekdp-text-secondary); font-variant-numeric: tabular-nums; text-align: right; }\n.ekdp-mc-quick-meta { margin: 0; }\n.ekdp-mc-subtitle[data-tone="error"] { color: var(--ekdp-danger); }\n.ekdp-mc-editor-form { display: grid; gap: 12px; min-width: 0; }\n.ekdp-mc-change-preview { padding: 7px 0; border-block: 1px solid var(--mc-border-soft); }\n.ekdp-mc-catalog-preview { flex: 1 1 100%; }\n.ekdp-mc-catalog-changes { margin: 0; padding-inline-start: 20px; color: var(--mc-text); overflow-wrap: anywhere; }\n.ekdp-mc-d-status { margin: 0 auto 0 0; }\n.ekdp-mc-d-input, .ekdp-mc-change-preview { font-variant-numeric: tabular-nums; }\n.ekdp-mc-tb-btn--primary {\n  border-color: color-mix(in srgb, var(--mc-accent) 48%, var(--mc-border));\n  background: var(--mc-accent-soft); color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-tb-btn--primary:hover:not(:disabled) {\n  border-color: var(--mc-accent);\n  background: color-mix(in srgb, var(--mc-accent) 18%, var(--mc-bg));\n}\n.ekdp-mc-catalog-age {\n  font-size: 11px; color: var(--mc-muted); white-space: nowrap; font-variant-numeric: tabular-nums;\n}\n.ekdp-mc-row-readonly[data-ekdp-mc-pending="1"] {\n  color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-source-badge {\n  display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 999px;\n  font-size: 10.5px; font-weight: 600; line-height: 1; white-space: nowrap; flex-shrink: 0;\n  border: 1px solid var(--mc-border); background: var(--mc-bg); color: var(--mc-muted);\n}\n.ekdp-mc-source-badge[data-level="L1_upstream"],\n.ekdp-mc-source-badge[data-level="L2_official_exact"] {\n  border-color: color-mix(in srgb, var(--mc-success) 42%, transparent);\n  background: color-mix(in srgb, var(--mc-success) 12%, transparent);\n  color: var(--mc-success);\n}\n.ekdp-mc-source-badge[data-level="L3_name_match"] {\n  border-color: color-mix(in srgb, var(--mc-accent) 42%, transparent);\n  background: var(--mc-accent-soft);\n  color: var(--mc-accent-text);\n}\n.ekdp-mc-source-badge[data-level="L4_family_heuristic"] {\n  border-color: color-mix(in srgb, var(--mc-warning) 48%, transparent);\n  background: var(--mc-warning-bg);\n  color: var(--mc-text);\n}\n.ekdp-mc-discover-drawer { flex: 1 1 100%; }\n.ekdp-mc-discover-sec { display: flex; flex-direction: column; gap: 8px; min-width: 0; }\n.ekdp-mc-discover-sec + .ekdp-mc-discover-sec {\n  padding-top: 10px; border-top: 1px solid var(--mc-border-soft);\n}\n.ekdp-mc-discover-sec-head {\n  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;\n}\n.ekdp-mc-discover-filter { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-mc-discover-search { flex: 1 1 180px; }\n.ekdp-mc-discover-list {\n  display: flex; flex-direction: column; gap: 4px; max-height: 240px; overflow-y: auto;\n  padding: 6px; border: 1px solid var(--mc-border-soft); border-radius: 8px; background: var(--mc-bg);\n}\n.ekdp-mc-discover-item {\n  display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border-radius: 6px;\n  cursor: pointer; transition: background .12s ease;\n}\n.ekdp-mc-discover-item:hover { background: var(--mc-hover); }\n.ekdp-mc-discover-item input[type="checkbox"] { margin-top: 3px; flex-shrink: 0; accent-color: var(--mc-accent); }\n.ekdp-mc-discover-item-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }\n.ekdp-mc-discover-item-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }\n.ekdp-mc-discover-item-id { font-family: var(--mc-mono); font-size: 12px; font-weight: 600; color: var(--mc-text); overflow-wrap: anywhere; }\n.ekdp-mc-discover-item-name { font-size: 11.5px; color: var(--mc-muted); }\n.ekdp-mc-discover-diff-item { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 3px 0; }\n.ekdp-mc-inline-suggest {\n  grid-column: 1 / -1; display: flex; flex-direction: column; gap: 7px;\n  margin: 2px 0 6px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--mc-accent) 34%, var(--mc-border));\n  border-radius: 9px; background: var(--mc-surface); color: var(--mc-text); font-size: 12px;\n  min-width: 0; cursor: default; -webkit-app-region: no-drag;\n}\n.ekdp-mc-inline-candidates { display: flex; flex-wrap: wrap; gap: 5px; }\n.ekdp-mc-inline-chip {\n  height: 22px; padding: 0 8px; border: 1px solid var(--mc-border); border-radius: 999px;\n  background: var(--mc-bg); color: var(--mc-muted); font: inherit; font-size: 11px; cursor: pointer;\n}\n.ekdp-mc-inline-chip.is-active {\n  border-color: var(--mc-accent); background: var(--mc-accent-soft); color: var(--mc-accent-text); font-weight: 600;\n}\n.ekdp-mc-inline-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }\n.ekdp-mc-inline-title-wrap { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.ekdp-mc-inline-title { font-weight: 600; color: var(--mc-text); font-size: 12px; }\n.ekdp-mc-inline-summary { margin: 0; font-size: 11.5px; color: var(--mc-muted); font-variant-numeric: tabular-nums; }\n.ekdp-mc-inline-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }\n.ekdp-mc-inline-check {\n  display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--mc-muted);\n  cursor: pointer; user-select: none; margin-right: auto;\n}\n.ekdp-mc-inline-check input[type="checkbox"] { accent-color: var(--mc-accent); }\n@media (max-width: 500px) {\n  .ekdp-mc-item-row { align-items: flex-start; flex-direction: column; }\n  .ekdp-mc-item-main, .ekdp-mc-item-summary { flex: initial; max-width: 100%; text-align: left; }\n}\n';
 
 // plugins/model-config-src/src/styles/styles.js
 var STYLE_ATTR = "data-ekdp-mc-styles";
@@ -643,133 +978,6 @@ function acquireStyles(targetEl, scope = "panel") {
       if (scopedMap.size === 0) stylesByContainer.delete(container);
     }
   };
-}
-function observeTheme(ctx, root) {
-  const applyTheme = (theme) => {
-    const scheme = theme?.scheme === "dark" ? "dark" : "light";
-    root.dataset.ekdpScheme = scheme;
-    root.dataset.colorScheme = scheme;
-  };
-  applyTheme(ctx.ui?.theme?.());
-  const themeSub = ctx.ui?.onThemeChange?.(applyTheme);
-  return () => themeSub?.dispose?.();
-}
-
-// plugins/model-config-src/src/services/suggestions.js
-function applySuggestionToDraft(model, draft, suggestion, officialMatch) {
-  const applied = [];
-  let skippedOutput = false;
-  const effectiveOfficial = officialMatch && officialMatch !== model && !(officialMatch.qualifiedKey && officialMatch.qualifiedKey === model?.qualifiedKey) ? officialMatch : null;
-  const hasPublic = Boolean(suggestion && typeof suggestion === "object" && Object.keys(suggestion).length > 0);
-  const fromOfficial = Boolean(
-    effectiveOfficial && (effectiveOfficial.thinking !== "none" || effectiveOfficial.knownCaps.length > 0)
-  );
-  for (const cap of KNOWN_CAPABILITIES) {
-    if (hasPublic && typeof suggestion[cap.key] === "boolean") {
-      if (suggestion[cap.key]) draft.caps.add(cap.key);
-      else draft.caps.delete(cap.key);
-      applied.push(cap.short);
-    } else if (effectiveOfficial && effectiveOfficial.knownCaps.includes(cap.key)) {
-      draft.caps.add(cap.key);
-      applied.push(cap.short);
-    }
-  }
-  if (hasPublic && typeof suggestion.thinking === "boolean") {
-    draft.thinking = suggestion.thinking ? effectiveOfficial?.thinking === "always" ? "always" : "toggle" : "none";
-    applied.push("思考模式");
-  } else if (effectiveOfficial && effectiveOfficial.thinking !== "none") {
-    draft.thinking = effectiveOfficial.thinking;
-    applied.push("思考模式");
-  }
-  if (draft.thinking !== "toggle") {
-    draft.adaptiveThinking = false;
-  } else if (effectiveOfficial?.adaptiveThinking) {
-    draft.adaptiveThinking = true;
-  }
-  if (draft.thinking !== "none" && effectiveOfficial?.supportEfforts?.length) {
-    draft.efforts = new Set(effectiveOfficial.supportEfforts);
-  }
-  const suggestedContext = Number(suggestion?.max_context_size);
-  if (Number.isSafeInteger(suggestedContext) && suggestedContext > 0 && suggestedContext <= MAX_SAFE_TOKENS) {
-    draft.contextText = formatTokenSize(suggestedContext);
-    applied.push(`上下文 ${formatTokenSize(suggestedContext)}`);
-  }
-  const parsedCurrentContext = parseTokenSize(draft.contextText).value ?? model.maxContextSize;
-  const suggestedOutput = Number(suggestion?.max_output_size);
-  if (Number.isSafeInteger(suggestedOutput) && suggestedOutput > 0 && suggestedOutput <= MAX_SAFE_TOKENS) {
-    if (parsedCurrentContext > 0 && suggestedOutput > parsedCurrentContext) {
-      skippedOutput = true;
-    } else {
-      draft.outputText = formatTokenSize(suggestedOutput);
-      draft.outputTouched = true;
-      draft.outputCleared = false;
-      applied.push(`最大输出 ${formatTokenSize(suggestedOutput)}`);
-    }
-  }
-  const sources = [];
-  if (hasPublic) sources.push("models.dev 公共模型目录");
-  if (fromOfficial) sources.push("官方模型目录");
-  return {
-    applied,
-    skippedOutput,
-    sourceLabel: sources.join("、")
-  };
-}
-function buildCatalogBackfillEdit(model, suggestion) {
-  if (!model || !suggestion || typeof suggestion !== "object") return {};
-  const edit = {};
-  const currentCaps = KNOWN_CAPABILITIES.map((c) => c.key).filter((k) => model.knownCaps.includes(k));
-  const nextCapSet = new Set(currentCaps);
-  for (const cap of KNOWN_CAPABILITIES) {
-    if (typeof suggestion[cap.key] === "boolean") {
-      if (suggestion[cap.key]) nextCapSet.add(cap.key);
-      else nextCapSet.delete(cap.key);
-    }
-  }
-  const nextCaps = KNOWN_CAPABILITIES.map((c) => c.key).filter((k) => nextCapSet.has(k));
-  if (!sameList(nextCaps, currentCaps)) {
-    edit.capabilities = nextCaps;
-  }
-  if (typeof suggestion.thinking === "boolean") {
-    const targetThinking = suggestion.thinking ? model.thinking === "always" ? "always" : "toggle" : "none";
-    if (targetThinking !== model.thinking) {
-      edit.thinking = targetThinking;
-    }
-  }
-  let targetContext = model.maxContextSize || 0;
-  const suggestedContext = Number(suggestion.max_context_size);
-  if (Number.isSafeInteger(suggestedContext) && suggestedContext > 0 && suggestedContext <= MAX_SAFE_TOKENS) {
-    targetContext = suggestedContext;
-    if (targetContext !== model.maxContextSize) {
-      edit.max_context_size = targetContext;
-    }
-  }
-  const suggestedOutput = Number(suggestion.max_output_size);
-  if (Number.isSafeInteger(suggestedOutput) && suggestedOutput > 0 && suggestedOutput <= MAX_SAFE_TOKENS && (targetContext <= 0 || suggestedOutput <= targetContext)) {
-    if (suggestedOutput !== model.maxOutputSize) {
-      edit.max_output_size = suggestedOutput;
-    }
-  } else if (typeof model.maxOutputSize === "number" && targetContext > 0 && model.maxOutputSize > targetContext) {
-    edit.max_output_size = null;
-  }
-  return edit;
-}
-async function loadModelSuggestion(core, model, signal) {
-  const response = await core.request("providers.modelSuggestion", {
-    providerId: model.provider,
-    model: model.qualifiedKey
-  }, { signal });
-  return response?.suggestion;
-}
-async function loadCatalogSuggestions(core, providerId, models, signal) {
-  const response = await core.request("providers.modelSuggestion", { providerId, models }, { signal });
-  return response?.suggestions ?? {};
-}
-function describeSuggestion(applied, comparison) {
-  const source = applied.sourceLabel || "models.dev 公共模型目录";
-  const details = comparison.length ? comparison.join("；") : "建议与当前值一致";
-  const limits = applied.skippedOutput ? "。建议的输出上限高于上下文，仍使用原值" : "";
-  return `来源：${source}。${details}${limits}。`;
 }
 
 // plugins/model-config-src/src/ui/editor-form.js
@@ -1200,9 +1408,33 @@ function mountOverview(ctx, container, store) {
     }
   });
   providers.setAttribute("data-ekdp-mc-open-providers", "1");
+  const catalogController = new AbortController();
+  let catalogRefreshing = false;
+  const catalogRefreshBtn = button(doc, "ekdp-p-btn", "更新模型库", "refresh-catalog", async () => {
+    if (disposed || catalogRefreshing) return;
+    catalogRefreshing = true;
+    catalogRefreshBtn.disabled = true;
+    setTextIfChanged(feedback, "正在更新公共模型库（models.dev + OpenRouter）…");
+    try {
+      const status = await refreshPublicCatalog(ctx.core, catalogController.signal);
+      if (!disposed) {
+        setTextIfChanged(feedback, `公共模型库已更新：${formatCatalogFreshness(status)}。`);
+      }
+    } catch (error) {
+      if (!disposed) setTextIfChanged(feedback, `更新模型库失败（已保留旧缓存）：${errorMessage(error)}`);
+    } finally {
+      catalogRefreshing = false;
+      if (!disposed) catalogRefreshBtn.disabled = false;
+    }
+  });
   const refresh = button(doc, "ekdp-p-btn", "刷新", "refresh", () => void reload(true));
   const headerActions = createNode(doc, "div", "ekdp-mc-header-actions");
-  headerActions.append(providers, refresh);
+  catalogRefreshBtn.hidden = true;
+  void loadCatalogStatus(ctx.core, catalogController.signal).then((status) => {
+    if (!disposed && status && Object.hasOwn(status, "modelCount")) catalogRefreshBtn.hidden = false;
+  }).catch(() => {
+  });
+  headerActions.append(providers, catalogRefreshBtn, refresh);
   header.append(heading, headerActions);
   const toolbar = createNode(doc, "div", "ekdp-mc-toolbar");
   const search = createNode(doc, "input", "ekdp-mc-search");
@@ -1459,6 +1691,7 @@ function mountOverview(ctx, container, store) {
   return () => {
     if (disposed) return;
     disposed = true;
+    catalogController.abort();
     unsubscribe();
     sync.release();
     win?.removeEventListener?.(FOCUS_EVENT, focus);
@@ -1568,7 +1801,49 @@ function inspectHostRow(row, hasName) {
   const textInput = (node, role, types) => node?.tagName === "INPUT" && types.includes(node.getAttribute("type") || node.type || "text") && (fieldRole(node) === null || fieldRole(node) === role);
   const readonly = action?.tagName === "SPAN" && !action.textContent.trim() && [id, context, ...hasName ? [name] : []].every((node) => node?.disabled || node?.hasAttribute("disabled"));
   if (children.length !== (hasName ? 4 : 3) || action?.tagName !== "BUTTON" && !readonly || !textInput(id, "id", ["text"]) || !textInput(context, "context", ["text", "number"]) || hasName && !textInput(name, "name", ["text"])) return null;
-  return { id, context, action, readonly };
+  return { id, context, name: hasName ? name : null, action, readonly };
+}
+function readFormConnectionInfo(form) {
+  if (!form) return { type: "", baseUrl: "", apiKey: "" };
+  const fieldInputs = [...form.querySelectorAll(".pf-field input")];
+  const allInputs = fieldInputs.length ? fieldInputs : [...form.querySelectorAll("input")];
+  let baseUrl = "";
+  let apiKey = "";
+  for (const input of allInputs) {
+    if (input.closest?.(`${MODEL_TABLE}, ${TABLE_MOUNT_SELECTOR}`)) continue;
+    const rawVal = String(input.value ?? "").trim();
+    const inputType = String(input.getAttribute?.("type") || input.type || "text").toLowerCase();
+    if (inputType === "password" || input.closest?.(".pf-key-wrap")) {
+      if (!apiKey && rawVal) apiKey = rawVal;
+      continue;
+    }
+    if (inputType === "checkbox" || inputType === "hidden" || inputType === "radio") continue;
+    if (!baseUrl && /^https?:\/\//i.test(rawVal)) {
+      baseUrl = rawVal;
+    }
+  }
+  let type = "";
+  const select = [...form.querySelectorAll("select")].find((el) => !el.closest?.(`${MODEL_TABLE}, ${TABLE_MOUNT_SELECTOR}`));
+  if (select?.value) {
+    type = String(select.value).trim();
+  }
+  if (!type) {
+    const activeProtocol = form.querySelector?.('[data-provider-type], [aria-selected="true"], .pf-type-active');
+    const hintText = String(activeProtocol?.getAttribute?.("data-provider-type") || activeProtocol?.textContent || "").toLowerCase();
+    if (hintText.includes("anthropic")) type = "anthropic";
+    else if (hintText.includes("gemini") || hintText.includes("google")) type = "gemini";
+    else if (hintText.includes("responses")) type = "openai_responses";
+    else if (hintText.includes("kimi")) type = "kimi";
+    else if (hintText.includes("openai")) type = "openai";
+  }
+  return { type, baseUrl, apiKey };
+}
+function findAddModelButton(table) {
+  if (!table) return null;
+  const buttons = [...table.querySelectorAll("button")].filter(
+    (btn) => !btn.closest?.(TABLE_MOUNT_SELECTOR) && !btn.closest?.(MODEL_ROW) && !btn.disabled
+  );
+  return buttons.find((btn) => /添加模型|新增模型|add\s*model|\+/i.test(String(btn.textContent || btn.getAttribute?.("aria-label") || ""))) ?? null;
 }
 function providerIdentity(form) {
   const field = form.querySelector(".pid, [data-provider-identity]");
@@ -1673,8 +1948,1072 @@ function resolveRowModelRecord({
   return { saved: true, writeKey, model, slashReadbackLimited: true, hasSessionSnapshot: Boolean(saved) };
 }
 
-// plugins/model-config-src/src/ui/table-drawer.js
-var FALLBACK_DELAY_MS = 1500;
+// plugins/model-config-src/src/services/pending-drafts.js
+var PENDING_MODELS_KEY = /* @__PURE__ */ Symbol.for("ekd.providerPendingModels");
+var owners = /* @__PURE__ */ new WeakMap();
+function pendingScopeFor(providerId) {
+  return String(providerId ?? "").trim() || "__new__";
+}
+function setPendingModel(form, scope, id, edit) {
+  if (!id || !Object.keys(edit).length) return;
+  const store = globalThis[PENDING_MODELS_KEY] ??= /* @__PURE__ */ new Map();
+  if (!store.has(scope)) store.set(scope, /* @__PURE__ */ new Map());
+  const draft = { ...edit };
+  owners.set(draft, form);
+  store.get(scope).set(id, draft);
+}
+function getPendingModel(form, scope, id) {
+  const draft = globalThis[PENDING_MODELS_KEY]?.get(scope)?.get(id);
+  return draft && owners.get(draft) === form ? draft : null;
+}
+function discardPendingModels(form, keep = () => false) {
+  const store = globalThis[PENDING_MODELS_KEY];
+  if (!store) return;
+  for (const [scope, models] of store) {
+    for (const [id, draft] of models) {
+      if (owners.get(draft) === form && !keep(scope, id)) models.delete(id);
+    }
+    if (!models.size) store.delete(scope);
+  }
+}
+
+// plugins/model-config-src/src/ui/inline-suggestions.js
+function createSourceBadge(doc, matchLevel, sourceLabel) {
+  const badge = createNode(doc, "span", "ekdp-mc-source-badge", sourceLabel || "目录匹配");
+  if (matchLevel) badge.dataset.level = matchLevel;
+  return badge;
+}
+var INLINE_SUGGEST_DEBOUNCE_MS = 350;
+function createInlineSuggestions({ ctx, doc, store, stillMounted, paint, handleRowInput, recordFor, write, feedback, projectRow, canUseSmartTools: canUseSmartTools2, updateCatalogAge }) {
+  function removeRowSuggestBar(row) {
+    if (row.suggestBar) {
+      row.suggestBar.remove();
+      row.suggestBar = null;
+    }
+    row.candidates = [];
+    row.activeCandidateIdx = 0;
+  }
+  function cancelRowSuggest(row) {
+    if (row.suggestTimer) {
+      clearTimeout(row.suggestTimer);
+      row.suggestTimer = null;
+    }
+    if (row.suggestAbort) {
+      row.suggestAbort.abort();
+      row.suggestAbort = null;
+    }
+  }
+  function scheduleRowSuggest(ts, row, delay = INLINE_SUGGEST_DEBOUNCE_MS) {
+    cancelRowSuggest(row);
+    row.suggestTimer = setTimeout(() => {
+      row.suggestTimer = null;
+      void runRowSuggest(ts, row);
+    }, delay);
+  }
+  async function applyInlineCandidate(ts, row, candidate, { updateDisplayName = false, replaceModelId = false } = {}) {
+    if (!stillMounted(ts) || !row.node.isConnected || !candidate?.suggestion) return;
+    const typedId = String(row.fields.id.value ?? "").trim();
+    if (!typedId) return;
+    let effectiveId = typedId;
+    const scopeKey = pendingScopeFor(ts.providerId);
+    if (replaceModelId && candidate.canonicalId && candidate.canonicalId !== typedId) {
+      setNativeInputValue(row.fields.id, candidate.canonicalId);
+      effectiveId = candidate.canonicalId;
+      handleRowInput(ts, row, true);
+    }
+    if (updateDisplayName && row.fields.name && candidate.displayName) {
+      setNativeInputValue(row.fields.name, candidate.displayName);
+    }
+    const latestRecord = recordFor(ts, row);
+    const canDirectSave = Boolean(latestRecord.saved && !ts.readonly && effectiveId === typedId);
+    if (canDirectSave) {
+      const edit = buildCatalogBackfillEdit(latestRecord.model, candidate.suggestion, { overwriteManual: true });
+      if (Object.keys(edit).length > 0) {
+        const release = store.lock([latestRecord.writeKey]);
+        if (!release) {
+          feedback(ts, "模型正在保存，请稍后重试。", "error");
+          return;
+        }
+        try {
+          const result = await write(ts, ts.providerId, [effectiveId], /* @__PURE__ */ new Map([[effectiveId, edit]]), false);
+          if (!result.validRows) return;
+          feedback(ts, `已为 ${effectiveId} 应用推荐能力（${candidate.sourceLabel || "模型库"}）。`, "ok");
+        } catch (err) {
+          feedback(ts, `应用推荐能力失败：${errorMessage(err)}`, "error");
+          return;
+        } finally {
+          release();
+        }
+      }
+    } else {
+      const pendingEdit = suggestionToPendingEdit(candidate.suggestion);
+      if (Number.isSafeInteger(pendingEdit.max_context_size) && pendingEdit.max_context_size > 0) {
+        setNativeInputValue(row.fields.context, pendingEdit.max_context_size);
+      }
+      setPendingModel(ts.form, scopeKey, effectiveId, pendingEdit);
+      projectRow(ts, row);
+      feedback(ts, `已为 ${effectiveId} 填入推荐能力，点击官方表单「保存」即可生效。`, "ok");
+    }
+    row.dismissedId = effectiveId;
+    removeRowSuggestBar(row);
+  }
+  function renderRowSuggestBar(ts, row, typedId) {
+    if (!stillMounted(ts) || !row.node.isConnected || !row.candidates?.length) {
+      removeRowSuggestBar(row);
+      return;
+    }
+    const active = row.candidates[row.activeCandidateIdx] ?? row.candidates[0];
+    if (!active) {
+      removeRowSuggestBar(row);
+      return;
+    }
+    if (!row.suggestBar) {
+      const bar2 = createNode(doc, "div", "ekdp-mc-inline-suggest");
+      bar2.setAttribute(TABLE_MOUNT_ATTR, "1");
+      bar2.setAttribute("data-ekdp-mc-inline-suggest", "1");
+      bar2.setAttribute("role", "region");
+      bar2.setAttribute("aria-label", "模型能力自动推荐");
+      for (const ev of ["input", "change"]) bar2.addEventListener(ev, (e) => e.stopPropagation?.());
+      paint(bar2);
+      row.suggestBar = bar2;
+      row.node.append(bar2);
+    }
+    const bar = row.suggestBar;
+    bar.replaceChildren();
+    if (row.candidates.length > 1) {
+      const chips = createNode(doc, "div", "ekdp-mc-inline-candidates");
+      row.candidates.forEach((cand, idx) => {
+        const chip = button(
+          doc,
+          `ekdp-mc-inline-chip${idx === row.activeCandidateIdx ? " is-active" : ""}`,
+          cand.displayName || cand.canonicalId,
+          "",
+          (ev) => {
+            ev.stopPropagation?.();
+            row.activeCandidateIdx = idx;
+            renderRowSuggestBar(ts, row, typedId);
+          }
+        );
+        chip.setAttribute("data-ekdp-mc-candidate-idx", String(idx));
+        chip.setAttribute("aria-pressed", String(idx === row.activeCandidateIdx));
+        chips.append(chip);
+      });
+      bar.append(chips);
+    }
+    const head = createNode(doc, "div", "ekdp-mc-inline-head");
+    const titleWrap = createNode(doc, "div", "ekdp-mc-inline-title-wrap");
+    titleWrap.append(
+      createNode(doc, "span", "ekdp-mc-inline-title", `匹配推荐：${active.displayName || active.canonicalId}`),
+      createSourceBadge(doc, active.matchLevel, active.sourceLabel)
+    );
+    head.append(titleWrap);
+    bar.append(head);
+    const summary = createNode(doc, "p", "ekdp-mc-inline-summary", formatSuggestionSummary(active.suggestion));
+    bar.append(summary);
+    const actions = createNode(doc, "div", "ekdp-mc-inline-actions");
+    let replaceCheck = null;
+    if (active.canonicalId && active.canonicalId !== typedId) {
+      const checkLabel = createNode(doc, "label", "ekdp-mc-inline-check");
+      replaceCheck = createNode(doc, "input");
+      replaceCheck.type = "checkbox";
+      replaceCheck.checked = false;
+      replaceCheck.setAttribute("data-ekdp-mc-replace-id", "1");
+      checkLabel.append(replaceCheck, createNode(doc, "span", "", `同时替换为标准 ID (${active.canonicalId})`));
+      actions.append(checkLabel);
+    }
+    const btnCaps = button(doc, "ekdp-mc-d-primary", "仅填能力", "inline-apply-caps", (ev) => {
+      ev.stopPropagation?.();
+      void applyInlineCandidate(ts, row, active, { updateDisplayName: false, replaceModelId: false });
+    });
+    const btnWithName = button(doc, "ekdp-mc-tb-btn", "填能力并更新显示名", "inline-apply-name", (ev) => {
+      ev.stopPropagation?.();
+      void applyInlineCandidate(ts, row, active, {
+        updateDisplayName: true,
+        replaceModelId: Boolean(replaceCheck?.checked)
+      });
+    });
+    const btnDismiss = button(doc, "ekdp-mc-d-quiet", "忽略", "inline-dismiss", (ev) => {
+      ev.stopPropagation?.();
+      row.dismissedId = typedId;
+      removeRowSuggestBar(row);
+    });
+    actions.append(btnCaps, btnWithName, btnDismiss);
+    bar.append(actions);
+  }
+  async function runRowSuggest(ts, row) {
+    if (!stillMounted(ts) || !row.node.isConnected || !canUseSmartTools2(ts)) {
+      removeRowSuggestBar(row);
+      return;
+    }
+    const typedId = String(row.fields.id.value ?? "").trim();
+    if (typedId.length < 2 || typedId === row.dismissedId) {
+      removeRowSuggestBar(row);
+      return;
+    }
+    cancelRowSuggest(row);
+    const seq = ++row.suggestSeq;
+    row.lastQueriedId = typedId;
+    const controller = new AbortController();
+    row.suggestAbort = controller;
+    try {
+      const conn = readFormConnectionInfo(ts.form);
+      const res = await loadModelPreviewCandidates(ctx.core, {
+        providerId: ts.providerId,
+        baseUrl: conn.baseUrl,
+        protocol: conn.type,
+        modelId: typedId
+      }, controller.signal);
+      if (controller.signal.aborted || !stillMounted(ts) || !row.node.isConnected || row.suggestSeq !== seq) return;
+      if (String(row.fields.id.value ?? "").trim() !== typedId) return;
+      if (res.catalogStatus) updateCatalogAge(ts, res.catalogStatus);
+      const candidates = res.candidates.filter((c) => c?.suggestion && Object.keys(c.suggestion).length > 0);
+      if (!candidates.length) {
+        removeRowSuggestBar(row);
+        return;
+      }
+      row.candidates = candidates;
+      row.activeCandidateIdx = 0;
+      renderRowSuggestBar(ts, row, typedId);
+    } catch {
+      if (!controller.signal.aborted && stillMounted(ts)) ctx.log?.("warn", "模型能力预览不可用。");
+    } finally {
+      if (row.suggestAbort === controller) row.suggestAbort = null;
+    }
+  }
+  return { cancelRowSuggest, removeRowSuggestBar, runRowSuggest, scheduleRowSuggest };
+}
+
+// plugins/model-config-src/src/ui/provider-discovery.js
+function createProviderDiscovery({ ctx, doc, store, stillMounted, feedback, reindex, projectTable, recordFor, projectRow, write, canUseSmartTools: canUseSmartTools2, close, setCatalogPreview, paintToolbar, updateCatalogAge }) {
+  function closeDiscoverDrawer(ts) {
+    if (!ts?.discoverDrawer) return;
+    ts.discoverData = null;
+    ts.discoverSelected = /* @__PURE__ */ new Set();
+    ts.discoverDrawer.hidden = true;
+    ts.discoverDrawer.replaceChildren();
+  }
+  async function waitForAddedRow(ts, previousNodes, timeoutMs = 400) {
+    const start = Date.now();
+    while (stillMounted(ts) && Date.now() - start < timeoutMs) {
+      const shape = inspectHostTable(ts.table);
+      if (shape) {
+        for (const [node, fields] of shape.fields) {
+          if (!previousNodes.has(node)) return { node, fields };
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    return null;
+  }
+  async function importSelectedDiscoveredModels(ts, selectedItems) {
+    if (!stillMounted(ts) || !selectedItems.length || ts.importingModels) return;
+    ts.importingModels = true;
+    try {
+      await importRows(ts, selectedItems);
+    } finally {
+      ts.importingModels = false;
+    }
+  }
+  async function importRows(ts, selectedItems) {
+    const scopeKey = pendingScopeFor(ts.providerId);
+    const addBtn = findAddModelButton(ts.table);
+    let imported = 0;
+    const fallbackIds = [];
+    for (const item of selectedItems) {
+      if (!stillMounted(ts) || !canUseSmartTools2(ts) || scopeKey !== pendingScopeFor(ts.providerId)) break;
+      const shape = inspectHostTable(ts.table);
+      if (!shape) break;
+      let targetFields = null;
+      for (const [, fields] of shape.fields) {
+        if (!String(fields.id.value ?? "").trim()) {
+          targetFields = fields;
+          break;
+        }
+      }
+      if (!targetFields) {
+        if (!addBtn) {
+          fallbackIds.push(item.id);
+          continue;
+        }
+        const before = new Set(shape.fields.keys());
+        addBtn.click();
+        const added = await waitForAddedRow(ts, before);
+        if (!stillMounted(ts) || scopeKey !== pendingScopeFor(ts.providerId)) return;
+        if (!added) {
+          fallbackIds.push(item.id);
+          continue;
+        }
+        targetFields = added.fields;
+      }
+      if ([...shape.fields.values()].some((fields) => String(fields.id.value ?? "").trim() === item.id)) continue;
+      setNativeInputValue(targetFields.id, item.id);
+      const pendingEdit = suggestionToPendingEdit(item.suggestion);
+      if (Number.isSafeInteger(pendingEdit.max_context_size) && pendingEdit.max_context_size > 0) {
+        setNativeInputValue(targetFields.context, pendingEdit.max_context_size);
+      }
+      if (targetFields.name && item.displayName) {
+        setNativeInputValue(targetFields.name, item.displayName);
+      }
+      setPendingModel(ts.form, scopeKey, item.id, pendingEdit);
+      imported++;
+    }
+    if (!stillMounted(ts)) return;
+    const latestShape = inspectHostTable(ts.table);
+    if (latestShape) {
+      reindex(ts, latestShape);
+      projectTable(ts);
+    }
+    if (fallbackIds.length > 0 && imported === 0) {
+      feedback(ts, `未找到官方「添加模型」按钮，请手动添加以下模型 ID：${fallbackIds.slice(0, 5).join("、")}`, "error");
+      return;
+    }
+    closeDiscoverDrawer(ts);
+    feedback(
+      ts,
+      fallbackIds.length > 0 ? `已导入 ${imported} 个模型并填入能力（另有 ${fallbackIds.length} 个需手动添加）。请点击官方表单「保存」生效。` : `已导入 ${imported} 个模型并填入推荐能力，请点击官方表单「保存」一次性生效。`,
+      "ok"
+    );
+  }
+  function renderDiscoverDrawer(ts) {
+    const data = ts.discoverData;
+    const drawer = ts.discoverDrawer;
+    if (!data || !drawer) return;
+    drawer.replaceChildren();
+    drawer.hidden = false;
+    const head = createNode(doc, "div", "ekdp-mc-d-head");
+    const titleWrap = createNode(doc, "div", "ekdp-mc-d-title");
+    titleWrap.append(
+      createNode(doc, "span", "ekdp-mc-d-name", `拉取到 ${data.total} 个上游模型`),
+      createNode(doc, "span", "ekdp-mc-d-id", data.baseUrl || "")
+    );
+    const closeBtn = button(doc, "ekdp-mc-d-quiet", "收起", "discover-close", () => closeDiscoverDrawer(ts));
+    head.append(titleWrap, closeBtn);
+    drawer.append(head);
+    const existingModels = [];
+    const newModels = [];
+    for (const item of data.models) {
+      if (ts.byId.has(item.id)) existingModels.push(item);
+      else if (!item.existing) newModels.push(item);
+    }
+    if (existingModels.length > 0) {
+      const sec1 = createNode(doc, "div", "ekdp-mc-discover-sec");
+      const secHead = createNode(doc, "div", "ekdp-mc-discover-sec-head");
+      secHead.append(createNode(doc, "span", "ekdp-mc-d-label", `当前列表可补全模型（${existingModels.length}）`));
+      const overwriteLabel = createNode(doc, "label", "ekdp-mc-inline-check");
+      const overwriteCheck = createNode(doc, "input");
+      overwriteCheck.type = "checkbox";
+      overwriteCheck.checked = Boolean(ts.discoverOverwrite);
+      overwriteCheck.setAttribute("data-ekdp-mc-discover-overwrite", "1");
+      overwriteCheck.addEventListener("change", () => {
+        ts.discoverOverwrite = overwriteCheck.checked;
+        renderDiscoverDrawer(ts);
+      });
+      overwriteLabel.append(overwriteCheck, createNode(doc, "span", "", "覆盖已有手动配置"));
+      secHead.append(overwriteLabel);
+      sec1.append(secHead);
+      const diffList = createNode(doc, "ul", "ekdp-mc-catalog-changes");
+      const actionable = [];
+      for (const item of existingModels) {
+        const rows = [...ts.byId.get(item.id) ?? []];
+        const row = rows[0];
+        if (!row) continue;
+        const rec = recordFor(ts, row);
+        const edit = rec.saved && !ts.readonly ? buildCatalogBackfillEdit(rec.model, item.suggestion, { overwriteManual: Boolean(ts.discoverOverwrite) }) : suggestionToPendingEdit(item.suggestion);
+        if (!Object.keys(edit).length) continue;
+        actionable.push({ item, row });
+        const li = createNode(doc, "li", "ekdp-mc-discover-diff-item");
+        const desc = rec.saved && !ts.readonly ? describeChanges(rec.model, edit).join("、") : formatSuggestionSummary(item.suggestion);
+        li.append(
+          createNode(doc, "strong", "", item.id),
+          createSourceBadge(doc, item.matchLevel, item.sourceLabel),
+          createNode(doc, "span", "", ` ${desc}`)
+        );
+        diffList.append(li);
+      }
+      if (actionable.length > 0) {
+        sec1.append(diffList);
+        const applyBtn = button(doc, "ekdp-mc-d-primary", `应用到当前模型（${actionable.length}）`, "discover-apply-existing", async () => {
+          if (!stillMounted(ts) || ts.discoverData !== data || !canUseSmartTools2(ts)) return;
+          const providerId = ts.providerId;
+          const scopeKey = pendingScopeFor(providerId);
+          const savedEdits = /* @__PURE__ */ new Map();
+          const pending = [];
+          for (const { item, row } of actionable) {
+            if (!row.node.isConnected || String(row.fields.id.value ?? "").trim() !== item.id) continue;
+            const record = recordFor(ts, row);
+            if (record.saved && !ts.readonly) {
+              const edit = buildCatalogBackfillEdit(record.model, item.suggestion, { overwriteManual: Boolean(ts.discoverOverwrite) });
+              if (Object.keys(edit).length) savedEdits.set(item.id, edit);
+            } else {
+              pending.push({ item, row, edit: suggestionToPendingEdit(item.suggestion) });
+            }
+          }
+          if (savedEdits.size) {
+            const ids = [...savedEdits.keys()];
+            const release = store.lock(ids.map((id) => `${providerId}/${id}`));
+            if (!release) {
+              feedback(ts, "模型正在保存，请稍后重试。", "error");
+              return;
+            }
+            try {
+              const result = await write(ts, providerId, ids, savedEdits, true);
+              if (!result.validRows) return;
+            } catch (err) {
+              feedback(ts, `补全已有模型失败：${errorMessage(err)}`, "error");
+              return;
+            } finally {
+              release();
+            }
+          }
+          if (!stillMounted(ts) || ts.discoverData !== data || ts.providerId !== providerId) return;
+          let stagedCount = 0;
+          for (const { item, row, edit } of pending) {
+            if (!row.node.isConnected || String(row.fields.id.value ?? "").trim() !== item.id) continue;
+            if (Number.isSafeInteger(edit.max_context_size) && edit.max_context_size > 0) {
+              setNativeInputValue(row.fields.context, edit.max_context_size);
+            }
+            setPendingModel(ts.form, scopeKey, item.id, edit);
+            projectRow(ts, row);
+            stagedCount++;
+          }
+          feedback(
+            ts,
+            savedEdits.size && stagedCount ? `已更新 ${savedEdits.size} 个已保存模型，并为 ${stagedCount} 个未保存模型备好能力（点保存生效）。` : savedEdits.size ? `已按上游拉取与模型库更新 ${savedEdits.size} 个模型的配置。` : `已为 ${stagedCount} 个模型填入推荐能力，点击官方表单「保存」生效。`,
+            "ok"
+          );
+          renderDiscoverDrawer(ts);
+        });
+        const actRow = createNode(doc, "div", "ekdp-mc-d-actions");
+        actRow.append(applyBtn);
+        sec1.append(actRow);
+      } else {
+        sec1.append(createNode(doc, "p", "ekdp-mc-d-meta", "当前列表中的模型能力已与匹配结果一致（勾选「覆盖已有手动配置」可强制重填）。"));
+      }
+      drawer.append(sec1);
+    }
+    const sec2 = createNode(doc, "div", "ekdp-mc-discover-sec");
+    const sec2Head = createNode(doc, "div", "ekdp-mc-discover-sec-head");
+    sec2Head.append(createNode(doc, "span", "ekdp-mc-d-label", `上游新增可用模型（${newModels.length}）`));
+    sec2.append(sec2Head);
+    if (newModels.length === 0) {
+      sec2.append(createNode(doc, "p", "ekdp-mc-d-meta", "上游返回的模型都已在当前表单中。"));
+    } else {
+      const filterBar = createNode(doc, "div", "ekdp-mc-discover-filter");
+      const searchInput = createNode(doc, "input", "ekdp-mc-d-input ekdp-mc-discover-search");
+      searchInput.type = "search";
+      searchInput.placeholder = "搜索上游模型 ID 或名称…";
+      searchInput.setAttribute("aria-label", "搜索上游模型 ID 或名称");
+      searchInput.value = ts.discoverQuery || "";
+      searchInput.setAttribute("data-ekdp-mc-discover-search", "1");
+      const listEl = createNode(doc, "div", "ekdp-mc-discover-list");
+      const importBtn = button(doc, "ekdp-mc-d-primary", "导入所选模型并填入能力", "discover-import-selected", () => {
+        const picked = newModels.filter((m) => ts.discoverSelected.has(m.id));
+        void importSelectedDiscoveredModels(ts, picked);
+      });
+      const getFiltered = () => {
+        const q = String(ts.discoverQuery || "").trim().toLowerCase();
+        if (!q) return newModels;
+        return newModels.filter(
+          (m) => m.id.toLowerCase().includes(q) || String(m.displayName || "").toLowerCase().includes(q)
+        );
+      };
+      const renderList = () => {
+        const filtered = getFiltered();
+        listEl.replaceChildren();
+        const capped = filtered.slice(0, 120);
+        for (const item of capped) {
+          const rowLabel = createNode(doc, "label", "ekdp-mc-discover-item");
+          const cb = createNode(doc, "input");
+          cb.type = "checkbox";
+          cb.checked = ts.discoverSelected.has(item.id);
+          cb.setAttribute("data-ekdp-mc-discover-id", item.id);
+          cb.addEventListener("change", () => {
+            if (cb.checked) ts.discoverSelected.add(item.id);
+            else ts.discoverSelected.delete(item.id);
+            updateImportBtn();
+          });
+          const body = createNode(doc, "div", "ekdp-mc-discover-item-body");
+          const line1 = createNode(doc, "div", "ekdp-mc-discover-item-head");
+          line1.append(
+            createNode(doc, "span", "ekdp-mc-discover-item-id", item.id),
+            item.displayName && item.displayName !== item.id ? createNode(doc, "span", "ekdp-mc-discover-item-name", item.displayName) : createNode(doc, "span", ""),
+            createSourceBadge(doc, item.matchLevel, item.sourceLabel)
+          );
+          const line2 = createNode(doc, "span", "ekdp-mc-d-meta", formatSuggestionSummary(item.suggestion));
+          body.append(line1, line2);
+          rowLabel.append(cb, body);
+          listEl.append(rowLabel);
+        }
+        if (filtered.length > capped.length) {
+          listEl.append(createNode(doc, "p", "ekdp-mc-d-meta", `仅展示前 ${capped.length} 项（共 ${filtered.length} 项），请输入关键词进一步筛选。`));
+        }
+        if (!filtered.length) {
+          listEl.append(createNode(doc, "p", "ekdp-mc-d-meta", "没有匹配搜索条件的模型。"));
+        }
+        updateImportBtn();
+      };
+      const updateImportBtn = () => {
+        const count = ts.discoverSelected.size;
+        setTextIfChanged(importBtn, count ? `导入所选模型（${count}）并填入能力` : "勾选要导入的模型");
+        importBtn.disabled = count === 0;
+      };
+      searchInput.addEventListener("input", () => {
+        ts.discoverQuery = searchInput.value;
+        renderList();
+      });
+      const selFilteredBtn = button(doc, "ekdp-mc-tb-btn", "选择筛选结果前 50 项", "discover-select-filtered", () => {
+        for (const item of getFiltered().slice(0, 50)) ts.discoverSelected.add(item.id);
+        renderList();
+      });
+      const clearSelBtn = button(doc, "ekdp-mc-d-quiet", "清空选择", "discover-clear-selection", () => {
+        ts.discoverSelected.clear();
+        renderList();
+      });
+      filterBar.append(searchInput, selFilteredBtn, clearSelBtn);
+      sec2.append(filterBar, listEl);
+      const foot = createNode(doc, "div", "ekdp-mc-d-actions");
+      foot.append(importBtn);
+      sec2.append(foot);
+      renderList();
+    }
+    drawer.append(sec2);
+  }
+  async function runDiscoverModels(ts) {
+    if (!stillMounted(ts) || ts.discovering || !canUseSmartTools2(ts)) return;
+    if (!close()) return;
+    setCatalogPreview(ts, null);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 18e3);
+    ts.discovering = controller;
+    paintToolbar(ts);
+    ts.discoverBtn.setAttribute("aria-busy", "true");
+    feedback(ts, "正在从上游接口拉取模型列表并自动匹配能力…");
+    try {
+      const providerId = ts.providerId;
+      const connection = providerId ? { providerId } : readFormConnectionInfo(ts.form);
+      const result = await discoverUpstreamModels(ctx.core, connection, controller.signal);
+      if (!stillMounted(ts) || controller.signal.aborted || ts.providerId !== providerId) return;
+      if (result?.catalogStatus) updateCatalogAge(ts, result.catalogStatus);
+      const models = Array.isArray(result?.models) ? result.models : [];
+      if (!models.length) {
+        closeDiscoverDrawer(ts);
+        feedback(ts, "上游接口未返回可用模型，可在下方手动输入模型 ID 获取自动匹配推荐。", "ok");
+        return;
+      }
+      ts.discoverData = { ...result, models };
+      ts.discoverSelected = /* @__PURE__ */ new Set();
+      ts.discoverQuery = "";
+      ts.discoverOverwrite = false;
+      renderDiscoverDrawer(ts);
+      feedback(ts, `已拉取 ${models.length} 个模型，请按需应用补全或勾选导入。`, "ok");
+    } catch (error) {
+      if (stillMounted(ts)) {
+        feedback(ts, `拉取上游模型失败：${errorMessage(error)}`, "error");
+      }
+    } finally {
+      clearTimeout(timeout);
+      ts.discovering = null;
+      if (stillMounted(ts)) {
+        ts.discoverBtn.removeAttribute("aria-busy");
+        paintToolbar(ts);
+      }
+    }
+  }
+  return { closeDiscoverDrawer, runDiscoverModels };
+}
+
+// plugins/model-config-src/src/ui/table-catalog.js
+var isNewForm = (ts) => ts.statusCode === "new-form";
+var canUseSmartTools = (ts) => ts.smart && !ts.managed && (!ts.readonly || isNewForm(ts));
+function createTableCatalog({ ctx, doc, store, stillMounted, projectRow, paint, editor, closeDiscoverDrawer, runDiscoverModels }) {
+  const { close, liveTargets, write, openEditor } = editor;
+  function feedback(ts, text, tone = "") {
+    setTextIfChanged(ts.status, text);
+    ts.status.dataset.tone = tone;
+  }
+  function updateCatalogAge(ts, status) {
+    if (!ts?.catalogAge || !status) return;
+    setTextIfChanged(ts.catalogAge, formatCatalogFreshness(status));
+    ts.catalogAge.hidden = false;
+  }
+  function paintSelection(ts) {
+    for (const row of ts.rows.values()) paintCheckbox(ts, row);
+    paintToolbar(ts);
+  }
+  function nonEmptyRows(ts) {
+    return [...ts.rows.values()].filter((row) => Boolean(row.id));
+  }
+  function paintToolbar(ts) {
+    const newFormMode = isNewForm(ts);
+    if (ts.selecting && !newFormMode) ts.table.setAttribute("data-ekdp-mc-selecting", "1");
+    else ts.table.removeAttribute("data-ekdp-mc-selecting");
+    ts.headSel.hidden = !ts.selecting || newFormMode;
+    ts.batchToggle.hidden = newFormMode;
+    ts.selectAll.hidden = ts.batchEdit.hidden = !ts.selecting || newFormMode;
+    const selected = ts.selected.size;
+    const affected = newFormMode ? nonEmptyRows(ts) : ts.selecting ? [...ts.selected] : [...ts.eligible];
+    const busy = ts.selecting ? ts.busySelected : ts.busyEligible;
+    const catalogBusy = Boolean(ts.catalog || ts.discovering || ts.refreshingCatalog);
+    ts.discoverBtn.hidden = ts.refreshCatalogBtn.hidden = !canUseSmartTools(ts);
+    ts.discoverBtn.disabled = catalogBusy;
+    ts.refreshCatalogBtn.disabled = catalogBusy;
+    ts.backfill.disabled = ts.previewCatalog.disabled = catalogBusy || newFormMode && !canUseSmartTools(ts) || !affected.length || Boolean(busy.size);
+    ts.applyCatalog.disabled = catalogBusy || Boolean(busy.size);
+    ts.batchEdit.disabled = !selected || catalogBusy || Boolean(ts.busySelected.size);
+    ts.selectAll.disabled = !ts.eligible.size || catalogBusy;
+    ts.batchToggle.disabled = catalogBusy;
+    setTextIfChanged(ts.batchToggle, ts.selecting ? "退出批量配置" : "批量配置");
+    setTextIfChanged(ts.selectionCount, ts.selecting && !newFormMode ? `已选 ${selected} 个模型` : "");
+  }
+  function paintCheckbox(ts, row) {
+    const busy = ts.eligible.has(row) && store.isBusy([row.record.writeKey]);
+    if (busy) ts.busyEligible.add(row);
+    else ts.busyEligible.delete(row);
+    if (busy && ts.selected.has(row)) ts.busySelected.add(row);
+    else ts.busySelected.delete(row);
+    row.selection.hidden = !ts.selecting || isNewForm(ts);
+    row.select.disabled = !ts.eligible.has(row) || Boolean(ts.catalog);
+    row.select.checked = ts.selected.has(row);
+    if (ts.eligible.has(row)) row.selection.removeAttribute("data-empty");
+    else row.selection.setAttribute("data-empty", "1");
+  }
+  function setCatalogPreview(ts, plan) {
+    ts.plan = plan;
+    ts.preview.hidden = !plan;
+    ts.previewList.replaceChildren(...(plan?.changes ?? []).map((change) => createNode(doc, "li", "", change)));
+  }
+  async function runRefreshCatalog(ts) {
+    if (!stillMounted(ts) || ts.refreshingCatalog) return;
+    const controller = new AbortController();
+    ts.refreshingCatalog = controller;
+    paintToolbar(ts);
+    feedback(ts, "正在更新公共模型库（models.dev + OpenRouter）…");
+    try {
+      const status = await refreshPublicCatalog(ctx.core, controller.signal);
+      if (!stillMounted(ts)) return;
+      updateCatalogAge(ts, status);
+      const failed = status?.sources?.filter((source) => source.lastError) ?? [];
+      if (failed.length) {
+        const names = failed.map((source) => source.id === "openrouter" ? "OpenRouter" : source.id).join("、");
+        const retained = failed.some((source) => source.modelCount > 0) ? "，已保留旧缓存" : "";
+        feedback(ts, `${names} 更新失败${retained}；其他来源已更新（共收录 ${status.modelCount ?? 0} 个规范模型）。`, "error");
+      } else {
+        feedback(ts, `公共模型库已更新（共收录 ${status?.modelCount ?? 0} 个规范模型）。`, "ok");
+      }
+    } catch (error) {
+      if (stillMounted(ts)) {
+        feedback(ts, `更新模型库失败（已保留旧缓存）：${errorMessage(error)}`, "error");
+      }
+    } finally {
+      ts.refreshingCatalog = null;
+      if (stillMounted(ts)) paintToolbar(ts);
+    }
+  }
+  async function catalogBackfill(ts, previewOnly = false, plan = null) {
+    if (!stillMounted(ts) || ts.catalog || !close()) return;
+    const newFormMode = isNewForm(ts);
+    if (newFormMode && !canUseSmartTools(ts)) return;
+    const rows = newFormMode ? nonEmptyRows(ts) : [...ts.selecting ? ts.selected : ts.eligible];
+    const ids = rows.map((row) => row.id);
+    const requested = new Set(ids);
+    const providerId = ts.providerId;
+    if (!newFormMode && plan && (plan.generation !== store.snapshot.generation || plan.providerId !== providerId || plan.ids.length !== ids.length || plan.ids.some((id) => !requested.has(id)))) {
+      setCatalogPreview(ts, null);
+      feedback(ts, "模型或所选范围已变化。请重新预览目录建议。", "error");
+      return;
+    }
+    if (!ids.length) return;
+    if (!newFormMode && !liveTargets(ts, providerId, ids)) return;
+    const release = newFormMode ? () => {
+    } : store.lock(ids.map((id) => `${providerId}/${id}`));
+    if (!release) return;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12e3);
+    ts.catalog = controller;
+    if (!plan) setCatalogPreview(ts, null);
+    paintSelection(ts);
+    ts.backfill.setAttribute("aria-busy", "true");
+    if (!plan) feedback(ts, "正在匹配公共模型库建议…");
+    try {
+      let edits = plan?.edits;
+      if (!edits) {
+        const conn = ts.smart ? readFormConnectionInfo(ts.form) : null;
+        const suggestions = await loadCatalogSuggestions(
+          ctx.core,
+          providerId,
+          ids.map((id) => providerId ? `${providerId}/${id}` : id),
+          controller.signal,
+          conn
+        );
+        if (!stillMounted(ts) || controller.signal.aborted) return;
+        edits = /* @__PURE__ */ new Map();
+        const changes = [];
+        if (newFormMode) {
+          for (const row of rows) {
+            const suggestion = suggestions[row.id];
+            const edit = suggestionToPendingEdit(suggestion);
+            if (Object.keys(edit).length) {
+              edits.set(row.id, edit);
+              changes.push(`${row.id}：${formatSuggestionSummary(suggestion)}`);
+            }
+          }
+        } else {
+          const current = liveTargets(ts, providerId, ids);
+          if (!current) return;
+          for (const [id, { record }] of current) {
+            const suggestion = Object.hasOwn(suggestions, id) ? suggestions[id] : suggestions[record.writeKey];
+            const edit = buildCatalogBackfillEdit(record.model, suggestion);
+            if (Object.keys(edit).length) {
+              edits.set(id, edit);
+              changes.push(`${id}：${describeChanges(record.model, edit).join("、")}`);
+            }
+          }
+        }
+        if (previewOnly && edits.size) {
+          setCatalogPreview(ts, { ids, providerId, edits, changes, generation: store.snapshot.generation });
+          feedback(ts, `可预览 ${edits.size} 个模型的目录建议。`);
+          return;
+        }
+      }
+      if (!edits.size) {
+        feedback(ts, "公共模型库没有可套用的新建议。", "ok");
+        return;
+      }
+      if (newFormMode) {
+        const scopeKey = pendingScopeFor("");
+        for (const row of rows) {
+          const edit = edits.get(row.id);
+          if (!edit) continue;
+          if (Number.isSafeInteger(edit.max_context_size) && edit.max_context_size > 0) {
+            setNativeInputValue(row.fields.context, edit.max_context_size);
+          }
+          setPendingModel(ts.form, scopeKey, row.id, edit);
+          projectRow(ts, row);
+        }
+        setCatalogPreview(ts, null);
+        feedback(ts, `已为 ${edits.size} 个未保存模型填入推荐能力，点击官方表单「保存」生效。`, "ok");
+        return;
+      }
+      feedback(ts, `正在套用 ${edits.size} 个模型的目录建议。`);
+      const result = await write(ts, providerId, [...edits.keys()], edits, true);
+      if (!result.validRows) return;
+      const summaries = [...result.validRows].slice(0, 3).map(([id, { record }]) => {
+        const saved = result.receipt.get(record.writeKey) ?? (result.refreshed ? record.model : null);
+        return saved ? `${id} ${describeReadback(saved)}` : "";
+      }).filter(Boolean);
+      ts.selecting = false;
+      ts.selected.clear();
+      setCatalogPreview(ts, null);
+      feedback(ts, `已按公共模型目录补全 ${edits.size} 个模型。${summaries.join(" ") || "当前无法读回核对，可刷新后查看。"}`, "ok");
+    } catch (error) {
+      if (stillMounted(ts)) feedback(ts, `按目录补全失败。保留现有选择，可重试。${errorMessage(error)}`, "error");
+    } finally {
+      clearTimeout(timeout);
+      ts.catalog = null;
+      release();
+      if (stillMounted(ts)) {
+        ts.backfill.removeAttribute("aria-busy");
+        paintSelection(ts);
+      }
+    }
+  }
+  function createToolbar(ts) {
+    ts.status = createNode(doc, "span", "ekdp-mc-tb-status");
+    ts.status.setAttribute("role", "status");
+    ts.selectionCount = createNode(doc, "span", "ekdp-mc-d-meta");
+    ts.catalogAge = createNode(doc, "span", "ekdp-mc-catalog-age");
+    ts.catalogAge.hidden = true;
+    ts.discoverBtn = button(doc, "ekdp-mc-tb-btn ekdp-mc-tb-btn--primary", "拉取并匹配模型", "discover", () => void runDiscoverModels(ts));
+    ts.previewCatalog = button(doc, "ekdp-mc-tb-btn", "预览目录建议", "preview-backfill", () => void catalogBackfill(ts, true));
+    ts.backfill = button(doc, "ekdp-mc-tb-btn", "直接按目录补全", "backfill", () => void catalogBackfill(ts));
+    ts.refreshCatalogBtn = button(doc, "ekdp-mc-tb-btn", "更新模型库", "refresh-catalog", () => void runRefreshCatalog(ts));
+    ts.batchToggle = button(doc, "ekdp-mc-tb-btn", "批量配置", "batch-toggle", () => {
+      if (editor.current?.batch && !close()) return;
+      setCatalogPreview(ts, null);
+      closeDiscoverDrawer(ts);
+      ts.selecting = !ts.selecting;
+      if (!ts.selecting) ts.selected.clear();
+      paintSelection(ts);
+    });
+    ts.selectAll = button(doc, "ekdp-mc-tb-btn", "全选已保存", "select-all", () => {
+      setCatalogPreview(ts, null);
+      ts.selected = new Set(ts.eligible);
+      paintSelection(ts);
+    });
+    ts.batchEdit = button(doc, "ekdp-mc-d-primary", "编辑能力模板", "batch-edit", () => {
+      if (!ts.selecting || !ts.selected.size) return;
+      const ids = [...ts.selected].map((row) => row.id);
+      openEditor(ts, ts.batchEdit, null, ids, true);
+    });
+    ts.batchEdit.setAttribute("aria-expanded", "false");
+    const toolbar = createNode(doc, "div", "ekdp-mc-table-toolbar");
+    toolbar.setAttribute(TABLE_MOUNT_ATTR, "1");
+    toolbar.setAttribute("role", "group");
+    toolbar.setAttribute("aria-label", "模型能力与批量配置");
+    paint(toolbar);
+    toolbar.append(
+      ts.status,
+      ts.selectionCount,
+      ts.discoverBtn,
+      ts.previewCatalog,
+      ts.backfill,
+      ts.batchToggle,
+      ts.selectAll,
+      ts.batchEdit,
+      ts.refreshCatalogBtn,
+      ts.catalogAge
+    );
+    insertBeforeNode(ts.table, toolbar);
+    ts.toolbar = toolbar;
+    ts.preview = createNode(doc, "section", "ekdp-mc-drawer ekdp-mc-catalog-preview");
+    ts.preview.setAttribute(TABLE_MOUNT_ATTR, "1");
+    ts.preview.hidden = true;
+    paint(ts.preview);
+    ts.previewList = createNode(doc, "ul", "ekdp-mc-catalog-changes");
+    const buttons = createNode(doc, "div", "ekdp-mc-d-actions");
+    ts.applyCatalog = button(doc, "ekdp-mc-d-primary", "应用目录建议", "apply-backfill", () => {
+      if (ts.plan) void catalogBackfill(ts, false, ts.plan);
+    });
+    buttons.append(ts.applyCatalog, button(doc, "ekdp-mc-d-quiet", "关闭预览", "", () => setCatalogPreview(ts, null)));
+    ts.preview.append(createNode(doc, "p", "ekdp-mc-d-meta", "来源：models.dev 公共模型目录 / OpenRouter"), ts.previewList, buttons);
+    ts.toolbar.append(ts.preview);
+    ts.discoverDrawer = createNode(doc, "section", "ekdp-mc-drawer ekdp-mc-discover-drawer");
+    ts.discoverDrawer.setAttribute(TABLE_MOUNT_ATTR, "1");
+    ts.discoverDrawer.setAttribute("data-ekdp-mc-discover-drawer", "1");
+    ts.discoverDrawer.hidden = true;
+    for (const ev of ["input", "change"]) ts.discoverDrawer.addEventListener(ev, (e) => e.stopPropagation?.());
+    paint(ts.discoverDrawer);
+    ts.toolbar.append(ts.discoverDrawer);
+  }
+  return { feedback, updateCatalogAge, paintSelection, paintToolbar, paintCheckbox, setCatalogPreview, createToolbar };
+}
+
+// plugins/model-config-src/src/ui/table-rows.js
+function indexRow(index, id, row, remove = false) {
+  if (!id) return;
+  if (remove) {
+    const rows = index.get(id);
+    rows?.delete(row);
+    if (!rows?.size) index.delete(id);
+  } else {
+    if (!index.has(id)) index.set(id, /* @__PURE__ */ new Set());
+    index.get(id).add(row);
+  }
+}
+function createTableRows({ doc, stillMounted, recordFor, paint, editor, catalog, inline, projectTable, officialCompositions }) {
+  const { paintCheckbox, paintToolbar, setCatalogPreview } = catalog;
+  const { cancelRowSuggest, removeRowSuggestBar, runRowSuggest, scheduleRowSuggest } = inline;
+  function createTail(ts, row, passive) {
+    const node = row.node;
+    const tail = passive ? createNode(doc, "span", "ekdp-mc-row-readonly") : button(doc, "ekdp-mc-row-btn", void 0, "", (event) => {
+      event.stopPropagation?.();
+      const current = ts.rows.get(node);
+      if (!current || !stillMounted(ts)) return;
+      editor.openEditor(ts, tail, current, [current.id]);
+    });
+    tail.setAttribute(TABLE_MOUNT_ATTR, "1");
+    const label = passive ? tail : createNode(doc, "span", "ekdp-mc-row-btn-label");
+    let dot;
+    if (passive) tail.setAttribute("data-ekdp-mc-readonly", "1");
+    else {
+      tail.setAttribute("data-ekdp-mc-trigger", "1");
+      tail.setAttribute("aria-expanded", "false");
+      const caret = createNode(doc, "span", "ekdp-mc-row-caret");
+      caret.append(createSvgIcon(doc, CHEVRON_DOWN_PATHS));
+      dot = createNode(doc, "span", "ekdp-mc-row-dot");
+      dot.setAttribute("aria-hidden", "true");
+      tail.append(createSvgIcon(doc, SLIDERS_ICON_PATHS), label, dot, caret);
+    }
+    paint(tail);
+    insertAfterNode(row.fields.action, tail);
+    Object.assign(row, { tail, label, dot, passive });
+  }
+  function projectRow(ts, row) {
+    const passive = ts.readonly && !ts.managed;
+    if (!row.tail || row.passive !== passive) {
+      if (editor.current?.row === row) editor.close(true);
+      row.tail?.remove();
+      createTail(ts, row, passive);
+    }
+    row.record = recordFor(ts, row);
+    if (row.record.saved && !ts.readonly) ts.eligible.add(row);
+    else {
+      ts.eligible.delete(row);
+      ts.selected.delete(row);
+    }
+    const pending = row.id ? getPendingModel(ts.form, pendingScopeFor(ts.providerId), row.id) : null;
+    if (passive) {
+      if (ts.statusCode === "new-form" && pending) {
+        setTextIfChanged(row.label, "已配能力 · 待保存");
+        row.tail.setAttribute("data-ekdp-mc-pending", "1");
+        row.tail.title = `待随表单保存写入：${formatSuggestionSummary(pending)}`;
+      } else {
+        setTextIfChanged(row.label, ts.statusCode === "ambiguous" ? "只读（未唯一匹配）" : "保存后配置");
+        row.tail.removeAttribute("data-ekdp-mc-pending");
+        row.tail.title = ts.reason;
+      }
+      row.tail.setAttribute("data-ekdp-mc-readonly-status", ts.statusCode);
+    } else {
+      const summary = !row.record.saved && pending ? `待随保存写入：${formatSuggestionSummary(pending)}` : row.record.reason || (row.record.slashReadbackLimited ? "含 / 模型（可写入）" : summarizeModelCapabilities(row.record.model, ts.managed));
+      setTextIfChanged(row.label, ts.managed ? "只读" : !row.record.saved && pending ? "已配 · 待保存" : "能力与限制");
+      row.tail.setAttribute("data-ekdp-mc-summary", summary);
+      row.tail.setAttribute("aria-label", `${row.id || "新模型"}的能力与限制，${summary}`);
+      row.tail.title = summary;
+      row.dot.hidden = ts.managed || !pending && !hasCustomModelConfig(row.record.model);
+    }
+    row.select.setAttribute("aria-label", `选择模型 ${row.id}`);
+    paintCheckbox(ts, row);
+  }
+  function handleRowInput(ts, row, identityMayChange) {
+    if (!stillMounted(ts)) return;
+    if (!identityMayChange) {
+      projectRow(ts, row);
+      return;
+    }
+    const id = String(row.fields.id.value ?? "").trim();
+    if (id === row.id) return;
+    cancelRowSuggest(row);
+    removeRowSuggestBar(row);
+    const priorAlias = rowAlias(row.id);
+    const nextAlias = rowAlias(id);
+    if (editor.current?.row === row || editor.current?.ids?.includes(row.id)) editor.close(true);
+    if (row.dismissedId && row.dismissedId !== id) row.dismissedId = "";
+    indexRow(ts.byId, row.id, row, true);
+    indexRow(ts.aliases, priorAlias, row, true);
+    row.id = id;
+    ts.selected.delete(row);
+    indexRow(ts.byId, id, row);
+    indexRow(ts.aliases, nextAlias, row);
+    const affected = /* @__PURE__ */ new Set([row, ...ts.aliases.get(priorAlias) ?? [], ...ts.aliases.get(nextAlias) ?? []]);
+    for (const item of affected) projectRow(ts, item);
+    paintToolbar(ts);
+  }
+  function addRow(ts, node, fields) {
+    const selection = createNode(doc, "label", "ekdp-mc-sel");
+    const select = createNode(doc, "input", "ekdp-mc-sel-input");
+    select.type = "checkbox";
+    selection.setAttribute(TABLE_MOUNT_ATTR, "1");
+    selection.append(select);
+    prependChild(node, selection);
+    node.setAttribute("data-ekdp-mc-row", "1");
+    const id = String(fields.id.value ?? "").trim();
+    const row = {
+      node,
+      id,
+      fields,
+      selection,
+      select,
+      composingId: false,
+      suggestTimer: null,
+      suggestAbort: null,
+      suggestSeq: 0,
+      lastQueriedId: id,
+      dismissedId: "",
+      suggestBar: null,
+      candidates: [],
+      activeCandidateIdx: 0
+    };
+    const startIdComposition = () => {
+      row.composingId = true;
+    };
+    const endIdComposition = (event) => {
+      row.composingId = false;
+      handleRowInput(ts, row, true);
+      if (canUseSmartTools(ts)) scheduleRowSuggest(ts, row);
+      void event;
+    };
+    const idInput = (event) => {
+      if (event.isComposing || row.composingId) return;
+      handleRowInput(ts, row, true);
+      if (canUseSmartTools(ts)) {
+        const nextId = String(row.fields.id.value ?? "").trim();
+        if (nextId.length < 2) {
+          cancelRowSuggest(row);
+          removeRowSuggestBar(row);
+        } else if (nextId !== row.dismissedId) {
+          scheduleRowSuggest(ts, row);
+        }
+      }
+    };
+    const idBlur = () => {
+      if (row.composingId || !canUseSmartTools(ts)) return;
+      const nextId = String(row.fields.id.value ?? "").trim();
+      if (nextId.length >= 2 && nextId !== row.lastQueriedId && nextId !== row.dismissedId) {
+        void runRowSuggest(ts, row);
+      }
+    };
+    const contextInput = (event) => {
+      if (!event.isComposing) handleRowInput(ts, row, false);
+    };
+    select.addEventListener("input", (event) => event.stopPropagation?.());
+    select.addEventListener("change", (event) => {
+      event.stopPropagation?.();
+      setCatalogPreview(ts, null);
+      if (select.checked && ts.eligible.has(row)) ts.selected.add(row);
+      else ts.selected.delete(row);
+      paintCheckbox(ts, row);
+      paintToolbar(ts);
+    });
+    fields.id.addEventListener("input", idInput);
+    fields.id.addEventListener("compositionstart", startIdComposition);
+    fields.id.addEventListener("compositionend", endIdComposition);
+    fields.id.addEventListener("blur", idBlur);
+    fields.id.addEventListener("change", projectAfterIdentityChange);
+    const startComposition = () => officialCompositions.add(fields.context);
+    const endComposition = (event) => {
+      officialCompositions.delete(fields.context);
+      contextInput(event);
+    };
+    fields.context.addEventListener("input", contextInput);
+    fields.context.addEventListener("compositionstart", startComposition);
+    fields.context.addEventListener("compositionend", endComposition);
+    function projectAfterIdentityChange(event) {
+      idInput(event);
+      if (stillMounted(ts)) projectTable(ts);
+    }
+    row.dispose = () => {
+      cancelRowSuggest(row);
+      removeRowSuggestBar(row);
+      fields.id.removeEventListener("input", idInput);
+      fields.id.removeEventListener("compositionstart", startIdComposition);
+      fields.id.removeEventListener("compositionend", endIdComposition);
+      fields.id.removeEventListener("blur", idBlur);
+      fields.id.removeEventListener("change", projectAfterIdentityChange);
+      fields.context.removeEventListener("input", contextInput);
+      fields.context.removeEventListener("compositionstart", startComposition);
+      fields.context.removeEventListener("compositionend", endComposition);
+      row.selection.remove();
+      row.tail?.remove();
+      node.removeAttribute("data-ekdp-mc-row");
+    };
+    ts.rows.set(node, row);
+    indexRow(ts.byId, id, row);
+    indexRow(ts.aliases, rowAlias(id), row);
+  }
+  function reindex(ts, shape) {
+    for (const [node, row] of ts.rows) {
+      const current = shape.fields.get(node);
+      if (current?.id === row.fields.id && current?.context === row.fields.context && current?.action === row.fields.action && current?.name === row.fields.name) continue;
+      if (editor.current?.row === row) editor.close(true);
+      indexRow(ts.byId, row.id, row, true);
+      indexRow(ts.aliases, rowAlias(row.id), row, true);
+      ts.eligible.delete(row);
+      ts.selected.delete(row);
+      ts.busyEligible.delete(row);
+      ts.busySelected.delete(row);
+      row.dispose();
+      ts.rows.delete(node);
+    }
+    for (const [node, fields] of shape.fields) {
+      const row = ts.rows.get(node);
+      if (!row) addRow(ts, node, fields);
+      else handleRowInput(ts, row, true);
+    }
+  }
+  return { projectRow, handleRowInput, reindex };
+}
+
+// plugins/model-config-src/src/ui/table-editor.js
 var UNKNOWN_TABLE = "无法确认官方模型表的列或模型 ID，已停用行内编辑。请打开模型能力总览。";
 var activeDrawerIds = /* @__PURE__ */ new WeakMap();
 var nextDrawer = 0;
@@ -1689,82 +3028,8 @@ function takeDrawerId(doc) {
   ids.add(id);
   return { id, release: () => ids.delete(id) };
 }
-function mountFallback(ctx, container, onOpen, reason, store) {
-  const doc = container.ownerDocument;
-  const root = createNode(doc, "div", "ekdp-mc-root");
-  root.setAttribute("data-ekdp-mc-fallback", "1");
-  root.setAttribute(TABLE_MOUNT_ATTR, "1");
-  const releaseStyles = acquireStyles(container);
-  const releaseTheme = observeTheme(ctx, root);
-  const inner = createNode(doc, "div", "ekdp-mc-quick-card");
-  const copy = createNode(doc, "p", "ekdp-mc-quick-meta", reason);
-  let overview;
-  const open = button(doc, "ekdp-p-btn", "打开模型能力总览", "", () => {
-    if (!store) {
-      void onOpen();
-      return;
-    }
-    if (overview) {
-      overview();
-      overview = null;
-    } else overview = mountOverview(ctx, root, store);
-    open.setAttribute("aria-expanded", String(Boolean(overview)));
-    setTextIfChanged(open, overview ? "收起模型能力总览" : "打开模型能力总览");
-  });
-  if (store) open.setAttribute("aria-expanded", "false");
-  open.setAttribute("data-ekdp-mc-fallback-open", "1");
-  inner.append(copy, open);
-  root.append(inner);
-  container.append(root);
-  return {
-    get isOpen() {
-      return Boolean(overview);
-    },
-    setReason: (text) => setTextIfChanged(copy, text),
-    dispose() {
-      overview?.();
-      releaseTheme();
-      releaseStyles();
-      root.remove();
-    }
-  };
-}
-function indexRow(index, id, row, remove = false) {
-  if (!id) return;
-  if (remove) {
-    const rows = index.get(id);
-    rows?.delete(row);
-    if (!rows?.size) index.delete(id);
-  } else {
-    if (!index.has(id)) index.set(id, /* @__PURE__ */ new Set());
-    index.get(id).add(row);
-  }
-}
-function mountProviderFormEntry(ctx, container, store, onOpen) {
-  const doc = container.ownerDocument ?? document;
-  const win = doc.defaultView ?? globalThis.window;
-  const slashKeys = ctx.host?.features?.includes("models.slashKey") ?? false;
-  const scope = container.closest(".pf")?.parentElement ?? container.parentElement ?? container;
-  const sync = connectSync(win, store);
-  let table;
+function createTableEditor({ ctx, doc, container, scope, store, sync, stillMounted, resolution, recordFor, paint, onOpen, feedback, paintSelection, officialCompositions }) {
   let opened;
-  let fallback;
-  let fallbackReason;
-  let fallbackTimer;
-  let scanTimer;
-  let disposed = false;
-  let scheme = ctx.ui?.theme?.()?.scheme === "dark" ? "dark" : "light";
-  const officialCompositions = /* @__PURE__ */ new WeakSet();
-  function paint(node) {
-    if (node) node.dataset.ekdpScheme = scheme;
-  }
-  const theme = ctx.ui?.onThemeChange?.((value) => {
-    scheme = value?.scheme === "dark" ? "dark" : "light";
-    if (table) {
-      for (const node of [table.toolbar, table.preview, table.headCol, ...[...table.rows.values()].map((row) => row.tail)]) paint(node);
-    }
-    paint(opened?.node);
-  });
   function close(force = false) {
     if (!opened) return true;
     if (!force && (opened.editor?.isSaving || opened.editor?.isComposing)) return false;
@@ -1806,25 +3071,6 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
       button(doc, "ekdp-mc-d-quiet", "打开模型能力总览", "", () => void onOpen()),
       button(doc, "ekdp-mc-d-quiet", "收起", "close", () => close())
     );
-  }
-  function stillMounted(ts) {
-    return !disposed && table === ts && ts.table.isConnected && ts.form.isConnected && ts.form.contains(ts.table);
-  }
-  function resolution(ts, ids = ts.byId.keys(), identity = providerIdentity(ts.form)) {
-    return resolveTableProviderId(ts.form, [], ids, { index: store.snapshot, hostSupportsSlashKey: slashKeys, identity });
-  }
-  function recordFor(ts, row) {
-    return resolveRowModelRecord({
-      providerId: ts.providerId,
-      rowModelId: row.id,
-      rowContextText: row.fields.context.value,
-      hostSupportsSlashKey: slashKeys,
-      sessionSavedModels: store.receipts,
-      knownOutputs: store.knownOutputs,
-      rowIds: ts.byId,
-      aliases: ts.aliases,
-      index: store.snapshot
-    });
   }
   function liveTargets(ts, providerId, ids, writable = true) {
     if (!stillMounted(ts)) return null;
@@ -1882,7 +3128,11 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
     const providerId = ts.providerId;
     const latest = liveTargets(ts, providerId, ids, !ts.managed);
     if (!latest) {
-      if (row) openInfo(ts, row, row.record?.reason || "请先保存模型并确认模型 ID。也可在模型能力总览中编辑已保存的模型。");
+      if (row) {
+        const pending = getPendingModel(ts.form, pendingScopeFor(ts.providerId), row.id);
+        const hint = pending ? "已为该未保存模型准备好推荐能力，点击官方表单「保存」即可写入生效。" : row.record?.reason || "请先保存模型并确认模型 ID。也可在模型能力总览中编辑已保存的模型。";
+        openInfo(ts, row, hint);
+      }
       return;
     }
     const first = latest.get(ids[0]);
@@ -1936,316 +3186,172 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
     });
     drawer.node.append(drawer.editor.node);
   }
-  function feedback(ts, text, tone = "") {
-    setTextIfChanged(ts.status, text);
-    ts.status.dataset.tone = tone;
-  }
-  function paintSelection(ts) {
-    for (const row of ts.rows.values()) paintCheckbox(ts, row);
-    paintToolbar(ts);
-  }
-  function paintToolbar(ts) {
-    if (ts.selecting) ts.table.setAttribute("data-ekdp-mc-selecting", "1");
-    else ts.table.removeAttribute("data-ekdp-mc-selecting");
-    ts.headSel.hidden = !ts.selecting;
-    ts.selectAll.hidden = ts.batchEdit.hidden = !ts.selecting;
-    const selected = ts.selected.size;
-    const affected = ts.selecting ? ts.selected : ts.eligible;
-    const busy = ts.selecting ? ts.busySelected : ts.busyEligible;
-    ts.backfill.disabled = ts.previewCatalog.disabled = Boolean(ts.catalog) || !affected.size || Boolean(busy.size);
-    ts.applyCatalog.disabled = Boolean(ts.catalog) || Boolean(busy.size);
-    ts.batchEdit.disabled = !selected || Boolean(ts.catalog) || Boolean(ts.busySelected.size);
-    ts.selectAll.disabled = !ts.eligible.size || Boolean(ts.catalog);
-    ts.batchToggle.disabled = Boolean(ts.catalog);
-    setTextIfChanged(ts.batchToggle, ts.selecting ? "退出批量配置" : "批量配置");
-    setTextIfChanged(ts.selectionCount, ts.selecting ? `已选 ${selected} 个模型` : "");
-  }
-  function paintCheckbox(ts, row) {
-    const busy = ts.eligible.has(row) && store.isBusy([row.record.writeKey]);
-    if (busy) ts.busyEligible.add(row);
-    else ts.busyEligible.delete(row);
-    if (busy && ts.selected.has(row)) ts.busySelected.add(row);
-    else ts.busySelected.delete(row);
-    row.selection.hidden = !ts.selecting;
-    row.select.disabled = !ts.eligible.has(row) || Boolean(ts.catalog);
-    row.select.checked = ts.selected.has(row);
-    if (ts.eligible.has(row)) row.selection.removeAttribute("data-empty");
-    else row.selection.setAttribute("data-empty", "1");
-  }
-  function setCatalogPreview(ts, plan) {
-    ts.plan = plan;
-    ts.preview.hidden = !plan;
-    ts.previewList.replaceChildren(...(plan?.changes ?? []).map((change) => createNode(doc, "li", "", change)));
-  }
-  async function catalogBackfill(ts, previewOnly = false, plan = null) {
-    if (!stillMounted(ts) || ts.catalog || !close()) return;
-    const rows = ts.selecting ? ts.selected : ts.eligible;
-    const ids = [...rows].map((row) => row.id);
-    const requested = new Set(ids);
-    const providerId = ts.providerId;
-    if (plan && (plan.generation !== store.snapshot.generation || plan.providerId !== providerId || plan.ids.length !== ids.length || plan.ids.some((id) => !requested.has(id)))) {
-      setCatalogPreview(ts, null);
-      feedback(ts, "模型或所选范围已变化。请重新预览目录建议。", "error");
+  return { get current() {
+    return opened;
+  }, close, write, liveTargets, openEditor };
+}
+
+// plugins/model-config-src/src/ui/table-drawer.js
+var FALLBACK_DELAY_MS = 1500;
+var UNKNOWN_TABLE2 = "无法确认官方模型表的列或模型 ID，已停用行内编辑。请打开模型能力总览。";
+function mountFallback(ctx, container, onOpen, reason, store) {
+  const doc = container.ownerDocument;
+  const root = createNode(doc, "div", "ekdp-mc-root");
+  root.setAttribute("data-ekdp-mc-fallback", "1");
+  root.setAttribute(TABLE_MOUNT_ATTR, "1");
+  const releaseStyles = acquireStyles(container);
+  const releaseTheme = observeTheme(ctx, root);
+  const inner = createNode(doc, "div", "ekdp-mc-quick-card");
+  const copy = createNode(doc, "p", "ekdp-mc-quick-meta", reason);
+  let overview;
+  const open = button(doc, "ekdp-p-btn", "打开模型能力总览", "", () => {
+    if (!store) {
+      void onOpen();
       return;
     }
-    if (!liveTargets(ts, providerId, ids) || !ids.length) return;
-    const release = store.lock(ids.map((id) => `${providerId}/${id}`));
-    if (!release) return;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12e3);
-    ts.catalog = controller;
-    if (!plan) setCatalogPreview(ts, null);
-    paintSelection(ts);
-    ts.backfill.setAttribute("aria-busy", "true");
-    if (!plan) feedback(ts, "正在读取 models.dev 公共模型目录…");
-    try {
-      let edits = plan?.edits;
-      if (!edits) {
-        const suggestions = await loadCatalogSuggestions(ctx.core, providerId, ids.map((id) => `${providerId}/${id}`), controller.signal);
-        const current = liveTargets(ts, providerId, ids);
-        if (!current || controller.signal.aborted) return;
-        edits = /* @__PURE__ */ new Map();
-        for (const [id, { record }] of current) {
-          const suggestion = Object.hasOwn(suggestions, id) ? suggestions[id] : suggestions[record.writeKey];
-          const edit = buildCatalogBackfillEdit(record.model, suggestion);
-          if (Object.keys(edit).length) edits.set(id, edit);
-        }
-        const changes = [...edits].map(([id, edit]) => `${id}：${describeChanges(current.get(id).record.model, edit).join("、")}`);
-        if (previewOnly && edits.size) {
-          setCatalogPreview(ts, { ids, providerId, edits, changes, generation: store.snapshot.generation });
-          feedback(ts, `可预览 ${edits.size} 个模型的目录建议。`);
-          return;
-        }
-      }
-      if (!edits.size) {
-        feedback(ts, "models.dev 公共模型目录没有可套用的新建议。", "ok");
-        return;
-      }
-      feedback(ts, `来源：models.dev 公共模型目录。正在套用 ${edits.size} 个模型的建议。`);
-      const result = await write(ts, providerId, [...edits.keys()], edits, true);
-      if (!result.validRows) return;
-      const summaries = [...result.validRows].slice(0, 3).map(([id, { record }]) => {
-        const saved = result.receipt.get(record.writeKey) ?? (result.refreshed ? record.model : null);
-        return saved ? `${id} ${describeReadback(saved)}` : "";
-      }).filter(Boolean);
-      ts.selecting = false;
-      ts.selected.clear();
-      setCatalogPreview(ts, null);
-      feedback(ts, `已按 models.dev 目录补全 ${edits.size} 个模型。${summaries.join(" ") || "当前无法读回核对，可刷新后查看。"}`, "ok");
-    } catch (error) {
-      if (stillMounted(ts)) feedback(ts, `按目录补全失败。保留现有选择，可重试。${errorMessage(error)}`, "error");
-    } finally {
-      clearTimeout(timeout);
-      ts.catalog = null;
-      release();
-      if (stillMounted(ts)) {
-        ts.backfill.removeAttribute("aria-busy");
-        paintSelection(ts);
-      }
+    if (overview) {
+      overview();
+      overview = null;
+    } else overview = mountOverview(ctx, root, store);
+    open.setAttribute("aria-expanded", String(Boolean(overview)));
+    setTextIfChanged(open, overview ? "收起模型能力总览" : "打开模型能力总览");
+  });
+  if (store) open.setAttribute("aria-expanded", "false");
+  open.setAttribute("data-ekdp-mc-fallback-open", "1");
+  inner.append(copy, open);
+  root.append(inner);
+  container.append(root);
+  return {
+    get isOpen() {
+      return Boolean(overview);
+    },
+    setReason: (text) => setTextIfChanged(copy, text),
+    dispose() {
+      overview?.();
+      releaseTheme();
+      releaseStyles();
+      root.remove();
     }
+  };
+}
+function mountProviderFormEntry(ctx, container, store, onOpen) {
+  const doc = container.ownerDocument ?? document;
+  const win = doc.defaultView ?? globalThis.window;
+  const slashKeys = ctx.host?.features?.includes("models.slashKey") ?? false;
+  const scope = container.closest(".pf")?.parentElement ?? container.parentElement ?? container;
+  const sync = connectSync(win, store);
+  let table;
+  let fallback;
+  let fallbackReason;
+  let fallbackTimer;
+  let scanTimer;
+  let disposed = false;
+  let scheme = ctx.ui?.theme?.()?.scheme === "dark" ? "dark" : "light";
+  const officialCompositions = /* @__PURE__ */ new WeakSet();
+  function paint(node) {
+    if (node) node.dataset.ekdpScheme = scheme;
   }
-  function createToolbar(ts) {
-    ts.status = createNode(doc, "span", "ekdp-mc-tb-status");
-    ts.status.setAttribute("role", "status");
-    ts.selectionCount = createNode(doc, "span", "ekdp-mc-d-meta");
-    ts.previewCatalog = button(doc, "ekdp-mc-tb-btn", "预览目录建议", "preview-backfill", () => void catalogBackfill(ts, true));
-    ts.backfill = button(doc, "ekdp-mc-tb-btn", "直接按目录补全", "backfill", () => void catalogBackfill(ts));
-    ts.batchToggle = button(doc, "ekdp-mc-tb-btn", "批量配置", "batch-toggle", () => {
-      if (opened?.batch && !close()) return;
-      setCatalogPreview(ts, null);
-      ts.selecting = !ts.selecting;
-      if (!ts.selecting) ts.selected.clear();
-      paintSelection(ts);
+  function stillMounted(ts) {
+    return !disposed && table === ts && ts.table.isConnected && ts.form.isConnected && ts.form.contains(ts.table);
+  }
+  function resolution(ts, ids = ts.byId.keys(), identity = providerIdentity(ts.form)) {
+    return resolveTableProviderId(ts.form, [], ids, { index: store.snapshot, hostSupportsSlashKey: slashKeys, identity });
+  }
+  function recordFor(ts, row) {
+    return resolveRowModelRecord({
+      providerId: ts.providerId,
+      rowModelId: row.id,
+      rowContextText: row.fields.context.value,
+      hostSupportsSlashKey: slashKeys,
+      sessionSavedModels: store.receipts,
+      knownOutputs: store.knownOutputs,
+      rowIds: ts.byId,
+      aliases: ts.aliases,
+      index: store.snapshot
     });
-    ts.selectAll = button(doc, "ekdp-mc-tb-btn", "全选已保存", "select-all", () => {
-      setCatalogPreview(ts, null);
-      ts.selected = new Set(ts.eligible);
-      paintSelection(ts);
-    });
-    ts.batchEdit = button(doc, "ekdp-mc-d-primary", "编辑能力模板", "batch-edit", () => {
-      if (!ts.selecting || !ts.selected.size) return;
-      const ids = [...ts.selected].map((row) => row.id);
-      openEditor(ts, ts.batchEdit, null, ids, true);
-    });
-    ts.batchEdit.setAttribute("aria-expanded", "false");
-    const toolbar = createNode(doc, "div", "ekdp-mc-table-toolbar");
-    toolbar.setAttribute(TABLE_MOUNT_ATTR, "1");
-    toolbar.setAttribute("role", "group");
-    toolbar.setAttribute("aria-label", "模型能力与批量配置");
-    paint(toolbar);
-    toolbar.append(ts.status, ts.selectionCount, ts.previewCatalog, ts.backfill, ts.batchToggle, ts.selectAll, ts.batchEdit);
-    insertBeforeNode(ts.table, toolbar);
-    ts.toolbar = toolbar;
-    ts.preview = createNode(doc, "section", "ekdp-mc-drawer ekdp-mc-catalog-preview");
-    ts.preview.setAttribute(TABLE_MOUNT_ATTR, "1");
-    ts.preview.hidden = true;
-    paint(ts.preview);
-    ts.previewList = createNode(doc, "ul", "ekdp-mc-catalog-changes");
-    const buttons = createNode(doc, "div", "ekdp-mc-d-actions");
-    ts.applyCatalog = button(doc, "ekdp-mc-d-primary", "应用目录建议", "apply-backfill", () => {
-      if (ts.plan) void catalogBackfill(ts, false, ts.plan);
-    });
-    buttons.append(ts.applyCatalog, button(doc, "ekdp-mc-d-quiet", "关闭预览", "", () => setCatalogPreview(ts, null)));
-    ts.preview.append(createNode(doc, "p", "ekdp-mc-d-meta", "来源：models.dev 公共模型目录"), ts.previewList, buttons);
-    ts.toolbar.append(ts.preview);
   }
-  function createTail(ts, row, passive) {
-    const node = row.node;
-    const tail = passive ? createNode(doc, "span", "ekdp-mc-row-readonly") : button(doc, "ekdp-mc-row-btn", void 0, "", (event) => {
-      event.stopPropagation?.();
-      const current = ts.rows.get(node);
-      if (!current || !stillMounted(ts)) return;
-      openEditor(ts, tail, current, [current.id]);
-    });
-    tail.setAttribute(TABLE_MOUNT_ATTR, "1");
-    const label = passive ? tail : createNode(doc, "span", "ekdp-mc-row-btn-label");
-    let dot;
-    if (passive) tail.setAttribute("data-ekdp-mc-readonly", "1");
-    else {
-      tail.setAttribute("data-ekdp-mc-trigger", "1");
-      tail.setAttribute("aria-expanded", "false");
-      const caret = createNode(doc, "span", "ekdp-mc-row-caret");
-      caret.append(createSvgIcon(doc, CHEVRON_DOWN_PATHS));
-      dot = createNode(doc, "span", "ekdp-mc-row-dot");
-      dot.setAttribute("aria-hidden", "true");
-      tail.append(createSvgIcon(doc, SLIDERS_ICON_PATHS), label, dot, caret);
+  const editor = createTableEditor({
+    ctx,
+    doc,
+    container,
+    scope,
+    store,
+    sync,
+    stillMounted,
+    resolution,
+    recordFor,
+    paint,
+    onOpen,
+    officialCompositions,
+    feedback: (...args) => feedback(...args),
+    paintSelection: (ts) => paintSelection(ts)
+  });
+  const catalog = createTableCatalog({
+    ctx,
+    doc,
+    store,
+    stillMounted,
+    projectRow: (...args) => projectRow(...args),
+    paint,
+    editor,
+    closeDiscoverDrawer: (ts) => closeDiscoverDrawer(ts),
+    runDiscoverModels: (ts) => runDiscoverModels(ts)
+  });
+  const { feedback, updateCatalogAge, paintSelection, paintToolbar, paintCheckbox, setCatalogPreview, createToolbar } = catalog;
+  const inline = createInlineSuggestions({
+    ctx,
+    doc,
+    store,
+    stillMounted,
+    paint,
+    handleRowInput: (...args) => handleRowInput(...args),
+    recordFor,
+    write: editor.write,
+    feedback,
+    projectRow: (...args) => projectRow(...args),
+    canUseSmartTools,
+    updateCatalogAge
+  });
+  const { projectRow, handleRowInput, reindex } = createTableRows({ doc, stillMounted, recordFor, paint, editor, catalog, inline, projectTable, officialCompositions });
+  const { closeDiscoverDrawer, runDiscoverModels } = createProviderDiscovery({
+    ctx,
+    doc,
+    store,
+    stillMounted,
+    feedback,
+    reindex,
+    projectTable,
+    recordFor,
+    projectRow,
+    write: editor.write,
+    canUseSmartTools,
+    close: editor.close,
+    setCatalogPreview,
+    paintToolbar,
+    updateCatalogAge
+  });
+  const theme = ctx.ui?.onThemeChange?.((value) => {
+    scheme = value?.scheme === "dark" ? "dark" : "light";
+    if (table) {
+      for (const node of [
+        table.toolbar,
+        table.preview,
+        table.discoverDrawer,
+        table.headCol,
+        ...[...table.rows.values()].flatMap((row) => [row.tail, row.suggestBar])
+      ]) paint(node);
     }
-    paint(tail);
-    insertAfterNode(row.fields.action, tail);
-    Object.assign(row, { tail, label, dot, passive });
-  }
-  function projectRow(ts, row) {
-    const passive = ts.readonly && !ts.managed;
-    if (!row.tail || row.passive !== passive) {
-      if (opened?.row === row) close(true);
-      row.tail?.remove();
-      createTail(ts, row, passive);
-    }
-    row.record = recordFor(ts, row);
-    if (row.record.saved && !ts.readonly) ts.eligible.add(row);
-    else {
-      ts.eligible.delete(row);
-      ts.selected.delete(row);
-    }
-    if (passive) {
-      setTextIfChanged(row.label, ts.statusCode === "ambiguous" ? "只读（未唯一匹配）" : "保存后配置");
-      row.tail.setAttribute("data-ekdp-mc-readonly-status", ts.statusCode);
-      row.tail.title = ts.reason;
-    } else {
-      const summary = row.record.reason || (row.record.slashReadbackLimited ? "含 / 模型（可写入）" : summarizeModelCapabilities(row.record.model, ts.managed));
-      setTextIfChanged(row.label, ts.managed ? "只读" : "能力与限制");
-      row.tail.setAttribute("data-ekdp-mc-summary", summary);
-      row.tail.setAttribute("aria-label", `${row.id || "新模型"}的能力与限制，${summary}`);
-      row.tail.title = summary;
-      row.dot.hidden = ts.managed || !hasCustomModelConfig(row.record.model);
-    }
-    row.select.setAttribute("aria-label", `选择模型 ${row.id}`);
-    paintCheckbox(ts, row);
-  }
-  function handleRowInput(ts, row, identityMayChange) {
-    if (!stillMounted(ts)) return;
-    if (!identityMayChange) {
-      projectRow(ts, row);
-      return;
-    }
-    const id = String(row.fields.id.value ?? "").trim();
-    if (id === row.id) return;
-    const priorAlias = rowAlias(row.id);
-    const nextAlias = rowAlias(id);
-    if (opened?.row === row || opened?.ids?.includes(row.id)) close(true);
-    indexRow(ts.byId, row.id, row, true);
-    indexRow(ts.aliases, priorAlias, row, true);
-    row.id = id;
-    ts.selected.delete(row);
-    indexRow(ts.byId, id, row);
-    indexRow(ts.aliases, nextAlias, row);
-    const affected = /* @__PURE__ */ new Set([row, ...ts.aliases.get(priorAlias) ?? [], ...ts.aliases.get(nextAlias) ?? []]);
-    for (const item of affected) projectRow(ts, item);
-    paintToolbar(ts);
-  }
-  function addRow(ts, node, fields) {
-    const selection = createNode(doc, "label", "ekdp-mc-sel");
-    const select = createNode(doc, "input", "ekdp-mc-sel-input");
-    select.type = "checkbox";
-    selection.setAttribute(TABLE_MOUNT_ATTR, "1");
-    selection.append(select);
-    prependChild(node, selection);
-    node.setAttribute("data-ekdp-mc-row", "1");
-    const id = String(fields.id.value ?? "").trim();
-    const row = { node, id, fields, selection, select };
-    const idInput = (event) => {
-      if (!event.isComposing) handleRowInput(ts, row, true);
-    };
-    const contextInput = (event) => {
-      if (!event.isComposing) handleRowInput(ts, row, false);
-    };
-    select.addEventListener("input", (event) => event.stopPropagation?.());
-    select.addEventListener("change", (event) => {
-      event.stopPropagation?.();
-      setCatalogPreview(ts, null);
-      if (select.checked && ts.eligible.has(row)) ts.selected.add(row);
-      else ts.selected.delete(row);
-      paintCheckbox(ts, row);
-      paintToolbar(ts);
-    });
-    fields.id.addEventListener("input", idInput);
-    fields.id.addEventListener("compositionend", idInput);
-    fields.id.addEventListener("change", projectAfterIdentityChange);
-    const startComposition = () => officialCompositions.add(fields.context);
-    const endComposition = (event) => {
-      officialCompositions.delete(fields.context);
-      contextInput(event);
-    };
-    fields.context.addEventListener("input", contextInput);
-    fields.context.addEventListener("compositionstart", startComposition);
-    fields.context.addEventListener("compositionend", endComposition);
-    function projectAfterIdentityChange(event) {
-      idInput(event);
-      if (stillMounted(ts)) projectTable(ts);
-    }
-    row.dispose = () => {
-      fields.id.removeEventListener("input", idInput);
-      fields.id.removeEventListener("compositionend", idInput);
-      fields.id.removeEventListener("change", projectAfterIdentityChange);
-      fields.context.removeEventListener("input", contextInput);
-      fields.context.removeEventListener("compositionstart", startComposition);
-      fields.context.removeEventListener("compositionend", endComposition);
-      row.selection.remove();
-      row.tail?.remove();
-      node.removeAttribute("data-ekdp-mc-row");
-    };
-    ts.rows.set(node, row);
-    indexRow(ts.byId, id, row);
-    indexRow(ts.aliases, rowAlias(id), row);
-  }
-  function reindex(ts, shape) {
-    for (const [node, row] of ts.rows) {
-      const current = shape.fields.get(node);
-      if (current?.id === row.fields.id && current?.context === row.fields.context && current?.action === row.fields.action) continue;
-      if (opened?.row === row) close(true);
-      indexRow(ts.byId, row.id, row, true);
-      indexRow(ts.aliases, rowAlias(row.id), row, true);
-      ts.eligible.delete(row);
-      ts.selected.delete(row);
-      ts.busyEligible.delete(row);
-      ts.busySelected.delete(row);
-      row.dispose();
-      ts.rows.delete(node);
-    }
-    for (const [node, fields] of shape.fields) {
-      const row = ts.rows.get(node);
-      if (!row) addRow(ts, node, fields);
-      else handleRowInput(ts, row, true);
-    }
-  }
+    paint(editor.current?.node);
+  });
   function projectTable(ts) {
     if (!stillMounted(ts)) return;
     const next = resolution(ts);
     if (ts.nativeReadonly && !next.managed) {
-      Object.assign(next, { readonly: true, status: "ambiguous", reason: UNKNOWN_TABLE });
+      Object.assign(next, { readonly: true, status: "ambiguous", reason: UNKNOWN_TABLE2 });
     }
     if (ts.providerId !== next.providerId) {
-      close(true);
+      editor.close(true);
+      closeDiscoverDrawer(ts);
       ts.selecting = false;
       ts.selected.clear();
     }
@@ -2256,11 +3362,12 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
       statusCode: next.status,
       reason: next.reason
     });
-    ts.toolbar.hidden = next.readonly;
+    ts.toolbar.hidden = next.readonly && !canUseSmartTools(ts);
+    discardPendingModels(ts.form, (scope2, id) => scope2 === pendingScopeFor(ts.providerId) && ts.byId.has(id));
     for (const row of ts.rows.values()) projectRow(ts, row);
     paintToolbar(ts);
-    if (opened?.editor && opened.ts === ts && !opened.batch && opened.row?.record?.saved) {
-      opened.editor.rebase(opened.row.record.model);
+    if (editor.current?.editor && editor.current.ts === ts && !editor.current.batch && editor.current.row?.record?.saved) {
+      editor.current.editor.rebase(editor.current.row.record.model);
     }
     if (next.status === "ambiguous" || next.status === "unmatched" && store.snapshot.loaded) showFallback(next.reason);
     else clearFallback();
@@ -2282,23 +3389,43 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
     }
     clearFallback();
     fallbackReason = reason;
-    fallback = mountFallback(ctx, container, onOpen, reason, table || reason === UNKNOWN_TABLE ? store : null);
+    fallback = mountFallback(ctx, container, onOpen, reason, table || reason === UNKNOWN_TABLE2 ? store : null);
   }
-  function detach() {
+  function detach(replacementForm) {
     if (!table) return;
     const ts = table;
     table = null;
-    close(true);
+    if (replacementForm !== ts.form) discardPendingModels(ts.form);
+    editor.close(true);
+    ts.catalogProbe?.abort();
     ts.catalog?.abort();
+    ts.discovering?.abort();
+    ts.refreshingCatalog?.abort();
     ts.nameInput?.removeEventListener("change", ts.nameChange);
     for (const name of ["data-ekdp-mc-table", "data-ekdp-mc-selecting", "data-ekdp-mc-cols"]) ts.table.removeAttribute(name);
     ts.toolbar.remove();
     ts.preview.remove();
+    ts.discoverDrawer?.remove();
     ts.headSel.remove();
     ts.headCol.remove();
     for (const row of ts.rows.values()) row.dispose();
     ts.releaseStyles();
     if (!disposed) observeTable();
+  }
+  async function probeCatalog(ts) {
+    const controller = new AbortController();
+    ts.catalogProbe = controller;
+    try {
+      const status = await loadCatalogStatus(ctx.core, controller.signal);
+      if (!stillMounted(ts) || !status || !Object.hasOwn(status, "modelCount")) return;
+      ts.smart = true;
+      updateCatalogAge(ts, status);
+      projectTable(ts);
+    } catch {
+      if (stillMounted(ts)) ctx.log?.("info", "模型目录状态不可用，沿用现有模型配置。");
+    } finally {
+      ts.catalogProbe = null;
+    }
   }
   function rescan() {
     if (disposed) return;
@@ -2315,11 +3442,11 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
     const shape = inspectHostTable(target.table);
     if (!shape) {
       detach();
-      showFallback(UNKNOWN_TABLE);
+      showFallback(UNKNOWN_TABLE2);
       return;
     }
     if (table?.table !== target.table || table.head !== shape.head || table.hasName !== shape.hasName || table.nativeReadonly !== shape.nativeReadonly) {
-      detach();
+      detach(target.form);
       table = {
         ...target,
         head: shape.head,
@@ -2334,6 +3461,9 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
         busySelected: /* @__PURE__ */ new Set(),
         providerId: "",
         selecting: false,
+        discoverSelected: /* @__PURE__ */ new Set(),
+        discoverQuery: "",
+        discoverOverwrite: false,
         releaseStyles: acquireStyles(target.table, "table")
       };
       table.table.setAttribute("data-ekdp-mc-table", "1");
@@ -2348,6 +3478,7 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
       paint(table.headCol);
       table.head.append(table.headCol);
       createToolbar(table);
+      void probeCatalog(table);
       table.nameChange = () => {
         if (table) projectTable(table);
       };
@@ -2393,7 +3524,7 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
     if (!table || !stillMounted(table)) return;
     if (change.type === "snapshot") projectTable(table);
     else {
-      if (opened?.keys?.some((key) => change.keys.includes(key))) opened.editor?.render();
+      if (editor.current?.keys?.some((key) => change.keys.includes(key))) editor.current.editor?.render();
       const prefix = `${table.providerId}/`;
       for (const key of change.keys) {
         if (!key.startsWith(prefix)) continue;
@@ -2403,10 +3534,10 @@ function mountProviderFormEntry(ctx, container, store, onOpen) {
     }
   });
   const keydown = (event) => {
-    if (!opened || event.key !== "Escape" || event.isComposing) return;
+    if (!editor.current || event.key !== "Escape" || event.isComposing) return;
     event.preventDefault?.();
     event.stopImmediatePropagation?.();
-    close();
+    editor.close();
   };
   scope.addEventListener?.("keydown", keydown);
   rescan();

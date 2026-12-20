@@ -192,7 +192,7 @@ func (m *Manager) inspectUpdate(ctx context.Context, row *localUpdate, candidate
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(pkg.dir)
+	defer func() { _ = removePluginDir(pkg.dir) }()
 	if err := pkg.inspectLocal(); err != nil {
 		return err
 	}
@@ -263,7 +263,7 @@ func (m *Manager) applyLocalUpdate(ctx context.Context, req localUpdateRequest) 
 	if err != nil {
 		return Plugin{}, err
 	}
-	defer os.RemoveAll(pkg.dir)
+	defer func() { _ = removePluginDir(pkg.dir) }()
 	if err := pkg.inspectLocal(); err != nil {
 		return Plugin{}, err
 	}
@@ -306,11 +306,6 @@ func (m *Manager) applyLocalUpdate(ctx context.Context, req localUpdateRequest) 
 	defer cancel()
 	installed, _, err := m.commitLocalInstallLocked(commit, pkg, grants)
 	if err != nil {
-		if item.state == StateEnabled && !m.safe() && m.privilegeIntact(item) {
-			if _, restoreErr := m.enable(commit, req.ID, item.forced); restoreErr != nil {
-				return Plugin{}, apiError(http.StatusInternalServerError, "PLUGIN_RESTART_FAILED", "更新失败，旧版未能重新启用，请检查插件详情")
-			}
-		}
 		return Plugin{}, err
 	}
 	_ = recordActivity(commit, m.db, req.ID, ActivityInstall, "已从本地更新至 "+installed.manifest.Version, installed.installed)

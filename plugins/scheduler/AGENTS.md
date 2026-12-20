@@ -1,6 +1,6 @@
 # 定时任务维护交接
 
-`kimicode-plus.scheduler` 1.1.4 是按需安装的官方 inline 插件，通过签名通道独立热更，沿用签名清单的 `plugins` 分段。`apiVersion` 为 2，`minCoreVersion` 为 `0.2.15`，适用宿主 `1.*`。
+`kimicode-plus.scheduler` 1.1.5 是按需安装的官方 inline 插件，通过签名通道独立热更，沿用签名清单的 `plugins` 分段。`apiVersion` 为 2，`minCoreVersion` 为 `0.2.15`，适用宿主 `1.*`。
 
 ## 源码与发行
 

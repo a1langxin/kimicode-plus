@@ -52,6 +52,8 @@ export function normalizeLiveConfigSnapshot(configRaw, poolRaw, rulesRaw) {
       revision: typeof pool.revision === "string" ? pool.revision : "",
       entries: poolEntries,
       defaultModel: typeof pool.defaultModel === "string" ? pool.defaultModel.trim() : "",
+      legacyPoolIds: pool.legacyPoolIds,
+      recoverableModelIds: pool.recoverableModelIds,
       timeoutMs,
       maxStepsPerTurn,
     },

@@ -199,16 +199,23 @@ func (s *NativeService) resolveCodeUsageCredential(ctx context.Context) (quota.C
 	if home == "" || home == "." {
 		return quota.CodeCredentialResolution{}, false
 	}
-	oauthKey := defaultManagedOAuthKey
 	var userID, workspaceID, credVersion string
-	if key, _, _, exists, err := s.readManagedProviderConfig(ctx); err == nil && exists {
-		oauthKey = key
-	}
-	credPath, err := s.kimiCredentialPath(oauthKey)
+	profile, oauthKey, raw, err := s.readLiveQuotaCredential(ctx, defaultManagedOAuthKey)
 	if err != nil {
-		return quota.CodeCredentialResolution{}, false
+		if !kapOfflineCredentialFallback(err) {
+			return quota.CodeCredentialResolution{}, false
+		}
+		oauthKey = defaultManagedOAuthKey
+		if key, host, baseURL, exists, cfgErr := s.readManagedProviderConfig(ctx); cfgErr == nil && exists {
+			oauthKey = resolveManagedRuntimeOAuthKey(key, host, baseURL)
+		}
+		if path, pathErr := s.kimiCredentialPath(oauthKey); pathErr == nil {
+			if fileRaw, readErr := os.ReadFile(path); readErr == nil {
+				raw = fileRaw
+				err = nil
+			}
+		}
 	}
-	raw, err := os.ReadFile(credPath)
 	if err != nil {
 		return quota.CodeCredentialResolution{}, false
 	}
@@ -216,7 +223,7 @@ func (s *NativeService) resolveCodeUsageCredential(ctx context.Context) (quota.C
 	if err != nil || strings.TrimSpace(fields.AccessToken) == "" {
 		return quota.CodeCredentialResolution{}, false
 	}
-	if profile, _, _ := s.readOfficialUserInfo(ctx); profile != nil {
+	if profile != nil {
 		userID = strings.TrimSpace(profile.UserID)
 		workspaceID = strings.TrimSpace(profile.WorkspaceID)
 		if s.db != nil && userID != "" {
@@ -233,23 +240,76 @@ func (s *NativeService) resolveCodeUsageCredential(ctx context.Context) (quota.C
 	}, true
 }
 
-func (s *NativeService) accountsRefreshQuotas(ctx context.Context, currentUserID string) (map[string]AccountQuotaSummary, error) {
-	return s.accountsRefreshQuotasWithProfile(ctx, currentUserID, nil)
+// kapOfflineCredentialFallback allows the read-only credential file fallback
+// only when the official KAP service itself is unreachable. Malformed provider
+// configuration, a missing explicit key, and an in-progress account switch must
+// fail closed instead of reading another credential file.
+func kapOfflineCredentialFallback(err error) bool {
+	if err == nil {
+		return false
+	}
+	var native *NativeError
+	if errors.As(err, &native) {
+		return false
+	}
+	if errors.As(err, new(*kapTransportError)) {
+		return true
+	}
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
+		return false
+	}
+	message := err.Error()
+	for _, marker := range []string{
+		"官方供应商配置", "官方账号供应商配置", "官方账号 OAuth 配置",
+	} {
+		if strings.Contains(message, marker) {
+			return false
+		}
+	}
+	for _, marker := range []string{
+		"未找到官方服务实例", "未找到匹配的官方本机服务实例",
+		"官方服务访问凭据", "必须指定独立的 KIMI_CODE_HOME",
+	} {
+		if strings.Contains(message, marker) {
+			return true
+		}
+	}
+	return false
 }
 
-func (s *NativeService) accountsRefreshQuotasWithProfile(ctx context.Context, currentUserID string, preloadedProfile *AccountProfile) (map[string]AccountQuotaSummary, error) {
+func (s *NativeService) readLiveQuotaCredential(ctx context.Context, missingProviderKey string) (*AccountProfile, string, []byte, error) {
+	if !s.switchMu.TryRLock() {
+		return nil, "", nil, &NativeError{Code: "ACCOUNT_SWITCH_BUSY", Status: http.StatusConflict, Message: "账号正在切换，请稍后刷新额度"}
+	}
+	defer s.switchMu.RUnlock()
+	key, host, baseURL, exists, err := s.readManagedProviderConfig(ctx)
+	if err != nil || (!exists && missingProviderKey == "") {
+		return nil, "", nil, err
+	}
+	if exists {
+		key = resolveManagedRuntimeOAuthKey(key, host, baseURL)
+	} else {
+		key = missingProviderKey
+	}
+	profile, _, _ := s.readOfficialUserInfo(ctx)
+	raw, err := s.readOAuthCredential(ctx, key)
+	return profile, key, raw, err
+}
+
+func (s *NativeService) accountsRefreshQuotas(ctx context.Context, currentUserID string) (map[string]AccountQuotaSummary, error) {
 	vault := s.currentAccountVault()
 	if vault == nil || !vault.Unlocked() {
 		return nil, errors.New("请先解锁加密凭据库")
 	}
-	currentProfile := preloadedProfile
-	if currentProfile == nil {
-		if profile, _, _ := s.readOfficialUserInfo(ctx); profile != nil {
-			currentProfile = profile
-		}
+	currentProfile, _, liveActiveCred, err := s.readLiveQuotaCredential(ctx, "")
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("读取当前账号额度凭据失败：%w", err)
 	}
 	if currentProfile != nil && currentUserID == "" {
 		currentUserID = currentProfile.UserID
+	}
+	if fields, parseErr := parseRawTokenFields(liveActiveCred); currentProfile == nil || currentProfile.UserID != currentUserID || parseErr != nil || tokenIsRevokedOrEmpty(fields) {
+		liveActiveCred = nil
 	}
 	rows, err := s.loadAccountRows(ctx)
 	if err != nil {
@@ -259,20 +319,6 @@ func (s *NativeService) accountsRefreshQuotasWithProfile(ctx context.Context, cu
 	now := time.Now().UTC()
 	nowStr := storage.SortableTime(now)
 	scopeID := s.configScopeID()
-
-	// Pre-read live disk credential once for the currently active account if needed.
-	var liveActiveCred []byte
-	if currentUserID != "" {
-		if key, _, _, exists, cfgErr := s.readManagedProviderConfig(ctx); cfgErr == nil && exists {
-			if credPath, pathErr := s.kimiCredentialPath(key); pathErr == nil {
-				if diskBytes, readErr := os.ReadFile(credPath); readErr == nil {
-					if f, parseErr := parseRawTokenFields(diskBytes); parseErr == nil && !tokenIsRevokedOrEmpty(f) {
-						liveActiveCred = diskBytes
-					}
-				}
-			}
-		}
-	}
 
 	type quotaRefreshOutcome struct {
 		rowID           string

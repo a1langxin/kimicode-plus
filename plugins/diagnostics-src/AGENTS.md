@@ -4,13 +4,13 @@
 
 | 项目 | 当前值 |
 | --- | --- |
-| 对应插件 ID、版本 | `kimicode-plus.diagnostics` · `1.0.3` |
+| 对应插件 ID、版本 | `kimicode-plus.diagnostics` · `1.0.5` |
 | 构建入口与目标产物 | `src/entry/frame.js` → `../diagnostics/frame.js`（单文件非压缩 ESM，sandbox `srcdoc` 装载） |
 | 构建脚本 | `build/bundle.mjs` 兼容入口；由 `plugins/build/config.mjs` 声明目标，共享构建器复用 `web/node_modules/esbuild/lib/main.js`，原子写 + `--check` 逐字节核对 |
 
 ## 模块分层
 
-- `src/model/`：`normalize.js`（工具/服务/探测结果规范化）、`errors.js`（分类、指纹与回合去重）、`timeline.js`（时间线提取与分页拼接）、`clusters.js`（按目标与根因指纹维护多活跃簇与并行/重试区分）
+- `src/model/`：`normalize.js`（工具/服务/探测结果规范化）、`errors.js`（分类、指纹与回合去重）、`timeline.js`（时间线提取与分页拼接）、`clusters.js`（按目标与根因指纹维护多活跃簇与并行/重试区分）、`shell-target.js`（解析 Windows 和 POSIX 命令的目标签名）
 - `src/services/`：`probe.js`（单服务与整批独立超时/取消、跳过统计与插件侧全路径脱敏）、`report.js`（Markdown 报告生成与脱敏核验）
 - `src/state/`：`controller.js`（会话刷新、增量分页、批量探测编排）、`history.js`（28 KiB UTF-8 字节预算与并发合并落盘）
 - `src/ui/`：`dom.js`、`mcp-view.js`（原地更新进度与服务卡）、`failures-view.js`（保留展开态、选区与滚动）

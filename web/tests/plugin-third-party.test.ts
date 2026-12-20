@@ -87,17 +87,19 @@ test("plugin preview, explicit consent and legal disclosures use the core wire f
 
 test("plugin settings exposes confirmation, native pickers and lazy plain-text disclosures", () => {
   const source = readFileSync("src/components/PluginSettings.tsx", "utf8");
+  const capabilityCopy = readFileSync("src/components/pluginCapabilityCopy.ts", "utf8");
+  const legalParts = readFileSync("src/components/PluginLegalParts.tsx", "utf8");
   for (const name of ["ui:layout", "sessions:approve", "sessions:abort", "sessions:history", "attachments", "browser:view", "planner:run", "handoff", "commands"]) {
     const key = name.includes(":") ? `"${name}"` : name;
-    assert.ok(source.includes(`${key}: { title:`), `missing label for ${name}`);
+    assert.ok(capabilityCopy.includes(`${key}: { title:`), `missing label for ${name}`);
   }
   assert.match(source, /host\.request[^\n]+"host\.pickDirectory"/);
   assert.match(source, /host\.request[^\n]+"host\.pickFiles"/);
   assert.match(source, /disabled=\{needsPrivilegeConfirmation && !confirmPrivileged\}/);
   assert.match(source, /api\.installPlugin\(installPath\.trim\(\), preview\.packageDigest, granted, needsPrivilegeConfirmation \? true : undefined\)/);
-  assert.match(source, /api\.pluginLegal\(plugin\.id\), \{ enabled: open !== null \}/);
-  assert.match(source, /<pre[^>]+>\{text\}<\/pre>/);
-  assert.match(source, /target="_blank" rel="noopener noreferrer"/);
+  assert.match(legalParts, /api\.pluginLegal\(plugin\.id\), \{ enabled: open !== null \}/);
+  assert.match(legalParts, /<pre[^>]+>\{text\}<\/pre>/);
+  assert.match(legalParts, /target="_blank" rel="noopener noreferrer"/);
 });
 
 test("a package changed after preview rejects installation and clears the confirmation step", async () => {

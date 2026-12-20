@@ -20,6 +20,7 @@ import type {
   SlotElement,
   SlotName,
 } from "./context.js";
+import type { PluginAssetReader } from "./asset-api.js";
 import type { FaultDecision, PluginFaultBreaker } from "./fault-breaker.js";
 import type { SandboxUserActionRequest } from "./sandbox.js";
 
@@ -112,6 +113,7 @@ export interface RuntimeOptions {
   openSettings?: (tab?: string) => Promise<void>;
   openSession?: (id: string, callOptions?: BridgeCallOptions) => Promise<void>;
   activeSession?: () => string;
+  readAsset?: PluginAssetReader;
   authorizeSandboxUserAction?: (request: SandboxUserActionRequest) => Promise<boolean> | boolean;
   windowHost?: {
     popout(pluginId: string): Promise<void>;

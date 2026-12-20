@@ -1032,7 +1032,7 @@ func TestOfficialUpdateCrashBeforeDBCommitPreservesOldDesiredAndRejectsTamperedB
 		t.Fatal(err)
 	}
 	// Simulate disableInternal writing desired=false to DB while preparing/swapped tx holds OldDesired=true.
-	if err := mgr.disableInternal(ctx, "kimicode-plus.kct", false); err != nil {
+	if err := mgr.disableInternal(ctx, "kimicode-plus.kct", StopReasonDisable); err != nil {
 		t.Fatal(err)
 	}
 	target := filepath.Join(root, "plugins", "kimicode-plus.kct")

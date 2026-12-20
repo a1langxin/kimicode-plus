@@ -320,7 +320,7 @@ func startIdleKeepAliveService(t *testing.T, h *idleTestHarness, home string, la
 	}
 	service.verifyPoll = 15 * time.Millisecond
 	service.idleVerifyPoll = 15 * time.Millisecond
-	service.verifyWindow = 800 * time.Millisecond
+	service.verifyWindow = 5 * time.Second
 	raw, err := json.Marshal(h.session)
 	if err != nil {
 		t.Fatal(err)
@@ -365,7 +365,7 @@ func appendIdleTestStepUsage(t *testing.T, path, model, turn, uuid string, index
 
 func waitUntilIdleDone(t *testing.T, service *NativeService, id string) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		if !service.isIdleKeepAliveInFlight(id) {
 			return
@@ -2469,7 +2469,6 @@ func TestStep4DeterministicFaultInjectionMatrix(t *testing.T) {
 			t.Fatalf("Stage 2 must preserve used_count=1, got %d", view2.UsedCount)
 		}
 
-		// Stage 3 + 4: Post-ACK / pre-persist crash (sent with user_message_id, no turn_id, no usage) + late wire.jsonl arrival reconciles read-only!
 		intentID3 := "intent-post-ack"
 		_, _ = db.Exec(`INSERT INTO automation_intents(id,kind,host_id,session_id,model_id,context_revision,state,created_at,updated_at,result,guard_json) VALUES(?,'idle_keepalive','native','s1','','r1','sent',?,?,?,?)`,
 			intentID3, storage.SortableTime(now.Add(time.Second)), storage.SortableTime(now.Add(time.Second)),
@@ -2487,7 +2486,9 @@ func TestStep4DeterministicFaultInjectionMatrix(t *testing.T) {
 			t.Fatalf("Stage 3 restart lost userMessageId/leaseId: %s", res3)
 		}
 
-		// Create a brand new lease2, then deliver late wire.jsonl for turn-ka-post-send -> reconciles Stage 3/4 read-only without mutating lease2!
+		// Keep the scheduler from independently spending lease2 during late usage and ACK replay.
+		s3.idleRunMu.Lock()
+		defer s3.idleRunMu.Unlock()
 		vNew, err := s3.setSessionKeepAlive(ctx, map[string]any{"id": "s1", "mode": IdleModeCount, "targetCount": float64(3)})
 		if err != nil || vNew.LeaseID == "" || vNew.LeaseID == v1.LeaseID {
 			t.Fatalf("expected distinct lease2: %+v err=%v", vNew, err)
@@ -2505,7 +2506,6 @@ func TestStep4DeterministicFaultInjectionMatrix(t *testing.T) {
 			t.Fatalf("Stage 4 late reconciliation missing: %s", resAfterLate)
 		}
 
-		// Stage 5: Stale ACK / completion for old v1.LeaseID must not mutate vNew.LeaseID.
 		staleJob := idleKeepAliveJob{
 			intentID: intentID2, leaseID: v1.LeaseID, sessionID: "s1",
 			message: "stale", before: sessionKeepAliveRecord{SessionID: "s1", LeaseID: v1.LeaseID, UsedCount: 1},

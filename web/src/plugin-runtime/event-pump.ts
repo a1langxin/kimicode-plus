@@ -65,6 +65,7 @@ function eventScopeGranted(granted: string[], scope: string): boolean {
   if (scope === "schedule") return granted.includes("schedule:manage");
   if (scope === "recovery") return granted.includes("recovery:manage") || granted.includes("metrics:read");
   if (scope === "accounts") return granted.includes("accounts:read");
+  if (scope === "extbridge") return granted.includes("extbridge:manage");
   if (scope.startsWith("session:")) return granted.includes("sessions:read");
   if (scope.startsWith("planner:")) return granted.includes("planner:run");
   return false;

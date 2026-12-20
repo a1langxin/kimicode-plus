@@ -1,7 +1,6 @@
 package desktop
 
 import (
-	"cmp"
 	"reflect"
 	"slices"
 	"strings"
@@ -15,7 +14,14 @@ const (
 // Estimate retained Go data rather than encoding an entire view to measure it.
 // Shared storage is charged each time. Count slices by capacity and bound the
 // traversal of arbitrary JSON payloads. This is a budget, not a process RSS cap.
+func eventFootprint(scope string, value any) int {
+	return 64 + len(scope) + eventWeight(value)
+}
+
 func eventWeight(value any) int {
+	if sized, ok := value.(interface{ EventByteSize() int }); ok {
+		return sized.EventByteSize()
+	}
 	if value == nil {
 		return 0
 	}
@@ -56,34 +62,84 @@ func referencedBytes(v reflect.Value, depth int) int {
 	return n
 }
 
+type snapshotDomain uint8
+
+const (
+	orderedEvent snapshotDomain = iota
+	boundarySnapshot
+	streamSnapshot
+	replaceableSnapshot
+)
+
+type snapshotKey struct {
+	scope  string
+	domain snapshotDomain
+}
+
 func eventClass(e Event) int {
-	if _, ok := e.Value.(SessionView); ok {
+	if _, ok := e.Value.(SessionView); ok || e.domain != orderedEvent {
 		return 1
 	}
 	return 0
 }
 
-// Under b.mu. Keep the newest event of each class even if one payload alone
-// exceeds its budget. Its next replacement evicts it. Never truncate payloads.
 func (b *EventBus) retain(e Event) {
-	class := eventClass(e)
-	for len(b.events) > 0 && b.events[0].Sequence <= e.Sequence-historyCount {
-		b.evict(0)
+	if b.events == nil {
+		b.events = make([]Event, historyCount)
 	}
-	for i := 0; b.bytes[class] > 0 && b.bytes[class]+e.weight > historyBudget; {
-		if eventClass(b.events[i]) == class {
+	slot := e.Sequence % historyCount
+	key := snapshotKey{e.Scope, e.domain}
+	if e.domain == boundarySnapshot {
+		delete(b.latest, snapshotKey{e.Scope, streamSnapshot})
+	}
+	if previous := b.latest[key]; previous != 0 {
+		b.release(previous % historyCount)
+	}
+	if b.events[slot].Sequence != 0 {
+		b.evict(slot)
+	}
+	if e.weight > historyBudget {
+		b.recordLoss(e)
+		return
+	}
+	class := eventClass(e)
+	seq := max(b.evictedThrough[class], e.Sequence-historyCount)
+	for b.bytes[class]+int(e.weight) > historyBudget {
+		seq++
+		i := seq % historyCount
+		if b.events[i].Sequence == seq && eventClass(b.events[i]) == class {
 			b.evict(i)
-		} else {
-			i++
 		}
 	}
-	b.bytes[class] += e.weight
-	b.events = append(b.events, e)
+	b.bytes[class] += int(e.weight)
+	b.events[slot] = e
+	if e.domain >= streamSnapshot {
+		if b.latest == nil {
+			b.latest = make(map[snapshotKey]int64)
+		}
+		b.latest[key] = e.Sequence
+	}
 }
 
-func (b *EventBus) evict(i int) {
+func (b *EventBus) release(i int64) Event {
 	e := b.events[i]
-	b.bytes[eventClass(e)] -= e.weight
+	b.bytes[eventClass(e)] -= int(e.weight)
+	key := snapshotKey{e.Scope, e.domain}
+	if b.latest[key] == e.Sequence {
+		delete(b.latest, key)
+	}
+	b.events[i] = Event{}
+	return e
+}
+
+func (b *EventBus) evict(i int64) {
+	e := b.release(i)
+	class := eventClass(e)
+	b.evictedThrough[class] = max(b.evictedThrough[class], e.Sequence)
+	b.recordLoss(e)
+}
+
+func (b *EventBus) recordLoss(e Event) {
 	if b.lost == nil {
 		b.lost = make(map[string]int64)
 	}
@@ -95,7 +151,6 @@ func (b *EventBus) evict(i int) {
 		clear(b.lost)
 	}
 	b.lost[e.Scope] = max(b.lost[e.Scope], e.Sequence)
-	b.events = slices.Delete(b.events, i, i+1)
 }
 
 func (b *EventBus) pageLocked(after int64, allowed map[string]bool) EventPage {
@@ -110,12 +165,11 @@ func (b *EventBus) pageLocked(after int64, allowed map[string]bool) EventPage {
 	if after >= b.next {
 		return p
 	}
-	i, _ := slices.BinarySearchFunc(b.events, after+1, func(e Event, seq int64) int {
-		return cmp.Compare(e.Sequence, seq)
-	})
-	for _, event := range b.events[i:] {
-		if allowed[event.Scope] {
+	for seq := max(after, b.next-historyCount) + 1; seq <= b.next; seq++ {
+		event := b.events[seq%historyCount]
+		if event.Sequence == seq && allowed[event.Scope] {
 			event.weight = 0
+			event.domain = orderedEvent
 			p.Events = append(p.Events, event)
 		}
 	}
@@ -147,7 +201,10 @@ func (s *NativeService) recoverViews(p *EventPage, after int64, allowed map[stri
 			continue
 		}
 		p.Reset = true
-		p.Events = append(p.Events, Event{Sequence: c.viewSequence, Scope: scope, Value: sessionViewFromCacheWithOrigins(c, c.turnOrigins)})
+		view := sessionViewFromCacheWithOrigins(c, c.turnOrigins)
+		if eventFootprint(scope, view) <= historyBudget {
+			p.Events = append(p.Events, Event{Sequence: c.viewSequence, Scope: scope, Value: view})
+		}
 	}
 	slices.SortFunc(p.Events, func(a, b Event) int { return int(a.Sequence - b.Sequence) })
 }

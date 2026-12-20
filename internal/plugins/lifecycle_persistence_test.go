@@ -167,8 +167,7 @@ func TestNarrowedGrantSurvivesReleaseBundled(t *testing.T) {
 	}
 }
 
-// TestUpgradeKeepsNarrowedGrantAndEnableDecision covers the upgrade path, which
-// replaces the files and therefore re-adopts the directory.
+// TestUpgradeKeepsNarrowedGrantAndEnableDecision exercises a narrowed bundled installation.
 func TestUpgradeKeepsNarrowedGrantAndEnableDecision(t *testing.T) {
 	root := t.TempDir()
 	v1 := map[string]map[string][]byte{
@@ -186,14 +185,11 @@ func TestUpgradeKeepsNarrowedGrantAndEnableDecision(t *testing.T) {
 	if err := manager.ReleaseBundled(ctx, v1); err != nil {
 		t.Fatal(err)
 	}
-	narrowed := []string{CapUISidebar}
-	source := writePluginDir(t, filepath.Join(t.TempDir(), "source"), testManifest, nil)
-	if _, err := manager.Install(ctx, InstallRequest{Root: source, PackageDigest: previewDigest(t, manager, source), Capabilities: &narrowed}); err != nil {
+	if _, err := manager.db.Exec(`UPDATE plugin_installs SET capabilities='["ui:sidebar"]' WHERE id='test.sample'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := manager.Enable(ctx, "test.sample"); err != nil {
-		t.Fatal(err)
-	}
+	manager = reopen(t, manager, root)
+	enableOfficial(t, manager, "test.sample")
 
 	v2Manifest := `{
   "id": "test.sample",

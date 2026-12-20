@@ -11,7 +11,7 @@ node plugins/pass-src/build/bundle.mjs --check
 | --- | --- |
 | `src/model/` | Shell 分词、路径候选、逐命令审批策略和审批对象提取 |
 | `src/services/` | 核心审批载荷、守卫 CAS、共享撤销记录 |
-| `src/state/` | 会话恢复、撤销索引、轮询、到期与审计记录 |
+| `src/state/` | 会话恢复、撤销索引、轮询和到期；`audit-log.js` 构造审计记录并裁剪到存储预算 |
 | `src/ui/`、`src/styles/pass.css` | 工具栏、稳定表单、状态和审计节点以及插件局部样式 |
 | `src/entry/renderer.js` | 宿主入口和既有公开导出 |
 

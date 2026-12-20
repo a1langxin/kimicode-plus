@@ -35,6 +35,10 @@ func (c *cachedSession) changedItem(turn, item int, previous NativeTurn) {
 }
 
 func (s *NativeService) publishViewLocked(id string) {
+	s.publishView(id, boundarySnapshot)
+}
+
+func (s *NativeService) publishView(id string, domain snapshotDomain) {
 	c, ok := s.cache[id]
 	if !ok {
 		return
@@ -45,7 +49,7 @@ func (s *NativeService) publishViewLocked(id string) {
 		c.projections = entries
 	}
 	view := assembleSessionView(c, c.turnOrigins, c.projections)
-	c.viewSequence = s.bus.Publish("session:"+id, view)
+	c.viewSequence = s.bus.publish("session:"+id, view, domain)
 	s.cache[id] = c
 }
 
@@ -62,6 +66,7 @@ type viewStream struct {
 	key   streamKey
 	due   time.Time
 	timer *time.Timer
+	text  strings.Builder
 }
 
 // Streaming and item updates must agree on the field when it is implicit.
@@ -118,17 +123,18 @@ func (s *NativeService) streamViewLocked(id string, key streamKey) {
 		s.streams = make(map[string]*viewStream)
 	}
 	st := s.streams[id]
+	now := time.Now()
 	if st == nil {
-		st = &viewStream{key: key}
-		s.streams[id] = st
+		s.streams[id] = &viewStream{key: key, due: now.Add(streamInterval)}
+		s.publishViewLocked(id)
+		return
 	}
 	if st.timer != nil {
 		return
 	}
-	now := time.Now()
 	if !now.Before(st.due) {
 		st.due = now.Add(streamInterval)
-		s.publishViewLocked(id)
+		s.publishView(id, streamSnapshot)
 		return
 	}
 	s.wg.Add(1)
@@ -141,6 +147,6 @@ func (s *NativeService) streamViewLocked(id string, key streamKey) {
 		}
 		st.timer = nil
 		st.due = time.Now().Add(streamInterval)
-		s.publishViewLocked(id)
+		s.publishView(id, streamSnapshot)
 	})
 }

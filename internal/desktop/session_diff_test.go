@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"enhancedkimi/internal/platform"
 	"enhancedkimi/internal/storage"
 )
 
@@ -51,16 +53,21 @@ func diffTestService(t *testing.T, cwds map[string]string) *NativeService {
 
 func runGitFixture(t *testing.T, dir string, args ...string) {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	git := platform.GitExecutable()
+	if git == "" {
+		t.Skip("git is not installed")
+	}
+	cmd := platform.BackgroundCommand(t.Context(), git, append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(platform.GitEnvironment(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_ATTR_NOSYSTEM=1")
 	if out, err := cmd.CombinedOutput(); err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			t.Skip("git is not installed")
+		}
 		t.Fatalf("git %v failed: %v\n%s", args, err, out)
 	}
 }
 
 func TestSessionDiffReadsRedactsAndReportsUnavailable(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git is not installed")
-	}
 	dirtyRepo := t.TempDir()
 	runGitFixture(t, dirtyRepo, "init")
 	runGitFixture(t, dirtyRepo, "config", "user.email", "test@example.com")
@@ -85,6 +92,9 @@ func TestSessionDiffReadsRedactsAndReportsUnavailable(t *testing.T) {
 	runGitFixture(t, cleanRepo, "add", "README.md")
 	runGitFixture(t, cleanRepo, "commit", "-m", "init")
 
+	// A resident inherited from another Git process must still honor the session cwd.
+	t.Setenv("GIT_DIR", filepath.Join(cleanRepo, ".git"))
+	t.Setenv("GIT_WORK_TREE", cleanRepo)
 	plainDir := t.TempDir()
 	missingDir := filepath.Join(t.TempDir(), "does-not-exist")
 
@@ -118,6 +128,25 @@ func TestSessionDiffReadsRedactsAndReportsUnavailable(t *testing.T) {
 		t.Fatalf("clean repo should report clean=true: %#v", clean)
 	}
 
+	// A local filter may launch another process even for a read-only diff.
+	// Put the declaration in an included file so it must be checked as Git sees it.
+	config := filepath.Join(dirtyRepo, ".git", "read-test.conf")
+	if err := os.WriteFile(config, []byte("[filter \"example\"]\n clean = false\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(filepath.Join(dirtyRepo, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteString("\n[include]\n path = read-test.conf\n")
+	_ = f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := call("dirty"); got["available"] != false || !strings.Contains(got["reason"].(string), "过滤器") {
+		t.Fatalf("local filter not refused: %#v", got)
+	}
+
 	plain := call("plain")
 	if plain["available"] != false || !strings.Contains(plain["reason"].(string), "Git") {
 		t.Fatalf("non-git dir should report unavailable: %#v", plain)
@@ -126,5 +155,48 @@ func TestSessionDiffReadsRedactsAndReportsUnavailable(t *testing.T) {
 	missing := call("missing")
 	if missing["available"] != false || !strings.Contains(missing["reason"].(string), "不存在") {
 		t.Fatalf("missing dir should report unavailable: %#v", missing)
+	}
+}
+
+func TestSessionDiffReadsGitlinkWithoutStartingSubmoduleFilter(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "sub")
+	if err := os.Mkdir(sub, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(dir, name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit := func(dir string) {
+		t.Helper()
+		runGitFixture(t, dir, "add", "-A")
+		runGitFixture(t, dir, "-c", "user.email=test@example.invalid", "-c", "user.name=Test", "-c", "commit.gpgsign=false", "commit", "-qm", "test")
+	}
+	runGitFixture(t, root, "init", "-q")
+	runGitFixture(t, sub, "init", "-q")
+	write(sub, "lines.txt", "line\n")
+	write(sub, ".gitattributes", "lines.txt filter=probe\n")
+	commit(sub)
+	write(root, ".gitmodules", "[submodule \"sub\"]\n path = sub\n url = ./sub\n")
+	commit(root)
+	runGitFixture(t, root, "config", "diff.submodule", "diff")
+	write(sub, "extra.txt", "updated\n")
+	commit(sub)
+	runGitFixture(t, sub, "config", "filter.probe.clean", "echo invoked > filter-marker && cat")
+	write(sub, "lines.txt", "changed\n")
+	service := diffTestService(t, map[string]string{"parent": root})
+	value, err := service.Action(t.Context(), "sessions.diff", json.RawMessage(`{"id":"parent"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := value.(map[string]any)
+	if got["available"] != true || got["clean"] != false || !strings.Contains(got["diff"].(string), "Subproject commit") {
+		t.Fatalf("gitlink change missing: %#v", got)
+	}
+	if _, err := os.Stat(filepath.Join(sub, "filter-marker")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected submodule filter invocation: %v", err)
 	}
 }

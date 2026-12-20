@@ -3,7 +3,7 @@ import { STEPS_MIN, STEPS_MAX } from "./limits.js";
 import { isWindowsPath, normalizeDirectoryPath } from "./path-match.js";
 import { readTimeoutMs as resolvePoolTimeoutMs, timeoutRange, MIN_TIMEOUT_MS, MAX_TIMEOUT_MS } from "./timeout.js";
 import { canonicalJSON, normalizeRuleItem, serializeRuleForApi, validateRulePattern } from "./rules.js";
-import { resolveEffectiveDefaultModel } from "../../../agent-config-src/src/model/models.js";
+import { resolveEffectiveDefaultModel } from "../../../build/shared/models.js";
 
 export function parseOptionalPositiveInt(raw) {
   if (raw === null || raw === undefined || raw === "") return null;
@@ -79,6 +79,24 @@ export function normalizeProfile(raw) {
     createdAt: Number.isFinite(Number(src.createdAt)) && Number(src.createdAt) > 0 ? Number(src.createdAt) : now,
     updatedAt: Number.isFinite(Number(src.updatedAt)) && Number(src.updatedAt) > 0 ? Number(src.updatedAt) : now,
   };
+}
+
+const legacyModelId = key => /^.+@kp1-(fixed|follow)-[a-z0-9_]*-[a-f0-9]{10}$/.test(String(key ?? "").trim());
+
+export function legacyProfileIssue(profile, livePool) {
+  const target = profile.applyAgentPool ? profile.agentPool : null;
+  const keys = normalizePoolEntries(target?.entries).map(entry => entry.key);
+  if ((profile.applyDefaultModel && legacyModelId(profile.defaultModel)) ||
+      (target && (legacyModelId(target.defaultModel) || keys.some(legacyModelId)))) {
+    return "方案引用了旧专用模型。请在「子代理与权限」核对旧模型，再编辑方案并重新选择原模型。";
+  }
+  if (target && (Object.keys(livePool?.legacyPoolIds ?? {}).length > 0 ||
+      (livePool?.entries ?? []).some(entry => legacyModelId(entry.key)) ||
+      legacyModelId(livePool?.defaultModel) ||
+      Object.values(livePool?.recoverableModelIds ?? {}).some(key => keys.includes(key)))) {
+    return "当前模型池或目标模型仍依赖旧专用模型。请先在「子代理与权限」备份并迁移旧模型，再重新预览。";
+  }
+  return "";
 }
 
 export function validateProfile(profile) {

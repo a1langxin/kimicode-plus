@@ -121,25 +121,6 @@ func (item NativeItem) reasoningText() string {
 	return item.Thinking
 }
 
-func (item *NativeItem) appendDelta(field, delta string) {
-	switch field {
-	case "text", "thinking", "reasoning":
-		if item.Type == "reasoning" || item.Type == "thinking" {
-			item.Text = item.reasoningText() + delta
-		} else if field == "text" {
-			item.Text += delta
-		} else {
-			item.Reasoning = item.reasoningText() + delta
-		}
-	case "input_text":
-		item.InputText += delta
-	case "output":
-		if output, ok := item.Output.(string); ok || item.Output == nil {
-			item.Output = output + delta
-		}
-	}
-}
-
 type NativeTurn struct {
 	TurnID string `json:"turn_id"`
 	// Ordinal is the official page cursor. Older turns carry a smaller ordinal,

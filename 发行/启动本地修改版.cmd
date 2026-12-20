@@ -2,7 +2,7 @@
 setlocal DisableDelayedExpansion
 chcp 65001 >nul
 set "KPLUS_EXE=%~dp0enhanced-kimi-windows-amd64.exe"
-set "KPLUS_VERSION=0.2.28+local.7"
+set "KPLUS_VERSION=0.2.32"
 if /i "%~1"=="--original" (
   set "KPLUS_EXE=%~dp0..\..\enhanced-kimi-0.2.28-windows-amd64\enhanced-kimi-windows-amd64.exe"
   set "KPLUS_VERSION=0.2.28"

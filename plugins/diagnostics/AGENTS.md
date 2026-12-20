@@ -4,7 +4,7 @@
 
 | 项目 | 当前值 |
 | --- | --- |
-| 插件 ID、版本 | `kimicode-plus.diagnostics` · `1.0.3` |
+| 插件 ID、版本 | `kimicode-plus.diagnostics` · `1.0.5` |
 | 发行 | 官方按需签名安装，支持独立热更新（源树见 [diagnostics-src](../diagnostics-src/AGENTS.md)） |
 | API、执行模式、最低核心 | `apiVersion: 2`，`sandbox`，`minCoreVersion: 0.2.15` |
 | 运行时文件 | `plugin.json`、`LICENSE`、`frame.js` |
@@ -21,7 +21,7 @@
 - **核心动作** 直接请求 `sessions.list`、`sessions.view`、`sessions.history`、`mcp.servers`、`mcp.test`、`tools.list`；跳转另走 SDK 的 `ctx.sessions.open`。
 - **事件与存储** 动态订阅选中会话的 `session:<sessionId>`，切换时换订阅。探测历史持久化在受 28 KiB UTF-8 预算约束并支持并发 CAS 合并的存储键下（实现见 `../diagnostics-src/src/state/history.js`）。
 - **命令** 清单声明 `kimicode-plus.diagnostics.open`，frame 无 `ctx.commands` 注册或调用。
-- `internal/plugins/v2.go:2299` 的 `sanitizeMCPTestPayload` 限制探测回包可见字段。插件侧对成功与失败探测、历史与报告统一走 `ctx.redact`，保留这两道边界。
+- [核心探测结果处理](../../internal/plugins/v2_mcp_probe.go)中的 `sanitizeMCPTestWhitelisted` 限制探测回包可见字段。插件侧对成功与失败探测、历史与报告统一走 `ctx.redact`，保留这两道边界。
 
 ## 代码地图
 

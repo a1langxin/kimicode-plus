@@ -45,8 +45,6 @@ func (s *NativeService) cacheScan(ctx context.Context, now time.Time, force bool
 	return res, err
 }
 
-// cacheSnapshot builds the payload the "缓存与额度" page needs in one round trip:
-// the summary plus quota state, sessions, and the current policy settings.
 func (s *NativeService) cacheSummary(ctx context.Context, now time.Time) (cache.Summary, error) {
 	store, err := s.cacheStore()
 	if err != nil {
@@ -55,7 +53,7 @@ func (s *NativeService) cacheSummary(ctx context.Context, now time.Time) (cache.
 	if _, err = store.Scan(ctx, now, false); err != nil {
 		return cache.Summary{}, err
 	}
-	summary, err := store.Summary(ctx, now)
+	summary, err := store.Summary(ctx, now.Local())
 	if err != nil {
 		return cache.Summary{}, err
 	}
@@ -106,7 +104,11 @@ func (s *NativeService) cacheHistory(ctx context.Context, now time.Time, span st
 	if _, err = store.Scan(ctx, now, false); err != nil {
 		return cache.History{}, err
 	}
-	return store.History(ctx, now, span)
+	history, err := store.History(ctx, now.Local(), span)
+	if err == nil {
+		history.TimeBasis = "local"
+	}
+	return history, err
 }
 
 // cacheTurns answers `cache.turns`: the newest completed steps of one session,

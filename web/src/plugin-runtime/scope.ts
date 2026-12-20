@@ -19,6 +19,22 @@ export class Scope implements Disposable {
     this.items.push(run);
   }
 
+  get closed(): boolean {
+    return this.disposed;
+  }
+
+  once(cleanup: () => void): () => void {
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      this.remove(release);
+      cleanup();
+    };
+    this.add(release);
+    return release;
+  }
+
   remove(cleanup: () => void): void {
     const index = this.items.lastIndexOf(cleanup);
     if (index !== -1) this.items.splice(index, 1);

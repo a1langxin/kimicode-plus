@@ -555,16 +555,16 @@ func TestAccountSwitchRollbackBackup(t *testing.T) {
 		{name: "patch applied before error", failAfterPatch: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			service, fake, _ := newAccountTestService(t)
+			service, fake, vault := newAccountTestService(t)
 			_, target := saveTwoTestAccounts(t, service, fake)
-			targetRow := accountRowForTest(t, context.Background(), service, target.UserID)
-			credPath := fake.credPathFor(targetRow.OAuthKey)
+			setTestAccountOAuthKey(t, service, vault, target, "account-b")
+			credPath := fake.credPathFor("account-b")
 			backupPath := credPath + ".ekd-bak"
 			if !tc.missingCredential {
 				fake.mu.Lock()
 				fake.tokens["tok-stale-prev"] = AccountProfile{UserID: "uid-stale-prev", Nickname: "Prev"}
 				fake.mu.Unlock()
-				if err := fake.writeDiskTokenFor(targetRow.OAuthKey, "tok-stale-prev", "ref-stale-prev", time.Now().Add(time.Hour).Unix()); err != nil {
+				if err := fake.writeDiskTokenFor("account-b", "tok-stale-prev", "ref-stale-prev", time.Now().Add(time.Hour).Unix()); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -2268,16 +2268,12 @@ func TestStep3ConfirmBoundForceSwitchAndSingleTurnContinue(t *testing.T) {
 func TestStep3IndependentOAuthKeyPointerMoveAndCrossBoundaryAttribution(t *testing.T) {
 	ctx := context.Background()
 	service, fake, _ := newAccountTestService(t)
-	accA, accB := saveTwoTestAccounts(t, service, fake)
-	rowA := accountRowForTest(t, ctx, service, accA.UserID)
+	accA := saveAccountUnderOAuthKey(t, service, fake, "a", "tok-a", "ref-a", "主号A")
+	accB := saveAccountUnderOAuthKey(t, service, fake, "b", "tok-b", "ref-b", "备号B")
 	rowB := accountRowForTest(t, ctx, service, accB.UserID)
-
-	if strings.HasSuffix(rowA.OAuthKey, ".json") || !strings.HasPrefix(rowA.OAuthKey, "kimi-code-") {
-		t.Fatalf("account A expected independent kimi-code-<id> without .json, got %q", rowA.OAuthKey)
-	}
-	if strings.HasSuffix(rowB.OAuthKey, ".json") || !strings.HasPrefix(rowB.OAuthKey, "kimi-code-") || rowB.OAuthKey == rowA.OAuthKey {
-		t.Fatalf("account B expected distinct kimi-code-<id> without .json, got %q", rowB.OAuthKey)
-	}
+	fake.mu.Lock()
+	fake.oauthKey = "a"
+	fake.mu.Unlock()
 
 	// Pre-populate B's disk file with a newer valid token already belonging to B;
 	// switching to B must move /config pointer WITHOUT overwriting B's disk file.
@@ -2334,6 +2330,9 @@ func TestStep3IndependentOAuthKeyPointerMoveAndCrossBoundaryAttribution(t *testi
 		t.Fatalf("cross-switch did not clear B's warm anchor/lease: lease=%q anchor=%q lastReq=%q", leaseID, anchorAt, lastReq)
 	}
 
+	if err := os.Remove(fake.credPathFor("a")); err != nil {
+		t.Fatal(err)
+	}
 	// External /config modification mid-switch must be rejected with CONFIG_CONFLICT.
 	// Inject the drift right when writeCredentialFile runs (between Step 3 snapshot and configSaveMu recheck).
 	service.writeAccountFileHook = func(target string, data []byte) error {

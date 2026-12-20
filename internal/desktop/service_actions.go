@@ -17,6 +17,9 @@ func (s *NativeService) Action(ctx context.Context, action string, payload json.
 			return nil, errors.New("动作参数必须是对象")
 		}
 	}
+	if strings.HasPrefix(action, "extbridge.") {
+		return s.handleExtBridgeAction(ctx, action, input)
+	}
 	if strings.HasPrefix(action, "schedule.") {
 		return s.scheduleAction(ctx, action, input)
 	}
@@ -124,6 +127,14 @@ func (s *NativeService) Action(ctx context.Context, action string, payload json.
 		return s.saveOfficialProviderForm(ctx, input)
 	case "providers.modelSuggestion":
 		return s.providerModelSuggestion(ctx, input)
+	case "providers.catalogStatus":
+		return s.providerCatalogStatus(ctx, input)
+	case "providers.catalogRefresh":
+		return s.providerCatalogRefresh(ctx, input)
+	case "providers.resolveModelPreview":
+		return s.providerResolveModelPreview(ctx, input)
+	case "providers.discoverModels":
+		return s.providerDiscoverModels(ctx, input)
 	case "agents.pool.get":
 		return s.agentsPoolGet(ctx)
 	case "agents.pool.set":
@@ -139,7 +150,7 @@ func (s *NativeService) Action(ctx context.Context, action string, payload json.
 		return s.attachStatus(ctx), nil
 	case "diagnostics.get":
 		return s.diagnosticsStatus(), nil
-	case "update.status", "update.check", "update.apply", "update.autoCheck":
+	case "update.status", "update.check", "update.apply":
 		s.mu.Lock()
 		manager := s.updater
 		s.mu.Unlock()
@@ -151,12 +162,6 @@ func (s *NativeService) Action(ctx context.Context, action string, payload json.
 			return manager.Check(ctx)
 		case "update.apply":
 			return manager.StartApply(ctx)
-		case "update.autoCheck":
-			enabled, ok := input["enabled"].(bool)
-			if !ok {
-				return nil, errors.New("缺少 enabled 开关参数")
-			}
-			return manager.SetAutoCheck(enabled)
 		default:
 			return manager.Status(), nil
 		}

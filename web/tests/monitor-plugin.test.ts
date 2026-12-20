@@ -13,6 +13,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 
 import { installMiniDomHarness, makeMiniNode } from "./helpers/monitor-dom.js";
 import {
@@ -763,9 +764,7 @@ test("host localStorage shim scopes only monitor keys and passes official keys t
 });
 
 test("quota windows keep monthTotal and monthCode separate in both datasource paths", async () => {
-  const dsSource = readFileSync("../plugins/monitor-src/src/datasource.js", "utf8");
-  const dsUrl = `data:text/javascript;base64,${Buffer.from(dsSource).toString("base64")}`;
-  const { startDatasource } = await import(dsUrl);
+  const { startDatasource } = await import(pathToFileURL("../plugins/monitor-src/src/datasource.js").href);
 
   const pushed: any[] = [];
   // 核心按顺序给出 limit_month_total（月度总额）与 limit_month_code（Kimi Code 子额度）
@@ -805,9 +804,7 @@ test("quota windows keep monthTotal and monthCode separate in both datasource pa
 });
 
 test("cache.summary month windows also split monthTotal from monthCode", async () => {
-  const dsSource = readFileSync("../plugins/monitor-src/src/datasource.js", "utf8");
-  const dsUrl = `data:text/javascript;base64,${Buffer.from(dsSource).toString("base64")}`;
-  const { startDatasource } = await import(dsUrl);
+  const { startDatasource } = await import(pathToFileURL("../plugins/monitor-src/src/datasource.js").href);
 
   const pushed: any[] = [];
   const summary = {
@@ -893,9 +890,8 @@ test("when monthTotal and monthCode coexist the panel shows the total, not the s
   }
 });
 
-test("replayed cache.turns do not accumulate into kcm.daily.v2 and 30d history is authoritative", async () => {  const dsSource = readFileSync("../plugins/monitor-src/src/datasource.js", "utf8");
-  const dsUrl = `data:text/javascript;base64,${Buffer.from(dsSource).toString("base64")}`;
-  const { startDatasource } = await import(dsUrl);
+test("replayed cache.turns do not accumulate into kcm.daily.v2 and 30d history is authoritative", async () => {
+  const { startDatasource } = await import(pathToFileURL("../plugins/monitor-src/src/datasource.js").href);
 
   const now = new Date();
   const pad = (v: number) => String(v).padStart(2, "0");
@@ -946,9 +942,7 @@ test("replayed cache.turns do not accumulate into kcm.daily.v2 and 30d history i
 });
 
 test("datasource skips cache.sessions seeding and schedules cooldown follow-up after turn.ended", async () => {
-  const dsSource = readFileSync("../plugins/monitor-src/src/datasource.js", "utf8");
-  const dsUrl = `data:text/javascript;base64,${Buffer.from(dsSource).toString("base64")}`;
-  const { startDatasource } = await import(dsUrl);
+  const { startDatasource } = await import(pathToFileURL("../plugins/monitor-src/src/datasource.js").href);
 
   const requestedActions: string[] = [];
   const pushed: any[] = [];
@@ -1416,9 +1410,7 @@ test("quota.balances flows through datasource -> bridge -> render.js into DOM (5
 });
 
 test("an account switch drops quota and usage responses that were already in flight", async () => {
-  const dsSource = readFileSync("../plugins/monitor-src/src/datasource.js", "utf8");
-  const dsUrl = `data:text/javascript;base64,${Buffer.from(dsSource).toString("base64")}`;
-  const { startDatasource } = await import(dsUrl);
+  const { startDatasource } = await import(pathToFileURL("../plugins/monitor-src/src/datasource.js").href);
 
   const pushed: any[] = [];
   let account = "first";

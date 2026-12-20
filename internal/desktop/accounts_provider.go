@@ -9,31 +9,13 @@ import (
 )
 
 func (s *NativeService) readManagedProviderConfig(ctx context.Context) (oauthKey, oauthHost, baseURL string, exists bool, err error) {
-	oauthKey = defaultManagedOAuthKey
+	managed, exists, err := s.readManagedProviderObject(ctx)
+	oauthKey, oauthHost, baseURL = managedProviderRoute(managed)
+	return oauthKey, oauthHost, baseURL, exists, err
+}
+
+func managedProviderRoute(managed map[string]any) (oauthKey, oauthHost, baseURL string) {
 	baseURL = defaultManagedBaseURL
-	raw, err := s.kap.Request(ctx, http.MethodGet, "/config", nil)
-	if err != nil {
-		return oauthKey, oauthHost, baseURL, false, err
-	}
-	var cfg map[string]any
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return oauthKey, oauthHost, baseURL, false, err
-	}
-	if cfg == nil {
-		return oauthKey, oauthHost, baseURL, false, errors.New("官方供应商配置为空")
-	}
-	providers, ok := cfg["providers"].(map[string]any)
-	if !ok && cfg["providers"] != nil {
-		return oauthKey, oauthHost, baseURL, false, errors.New("官方供应商配置格式无效")
-	}
-	managed, ok := providers[defaultManagedProviderID].(map[string]any)
-	if !ok && providers[defaultManagedProviderID] != nil {
-		return oauthKey, oauthHost, baseURL, false, errors.New("官方账号供应商配置格式无效")
-	}
-	if managed == nil {
-		return oauthKey, oauthHost, baseURL, false, nil
-	}
-	exists = true
 	if u, _ := managed["baseUrl"].(string); strings.TrimSpace(u) != "" {
 		baseURL = strings.TrimRight(strings.TrimSpace(u), "/")
 	} else if u, _ := managed["base_url"].(string); strings.TrimSpace(u) != "" {
@@ -47,9 +29,11 @@ func (s *NativeService) readManagedProviderConfig(ctx context.Context) (oauthKey
 			oauthHost = strings.TrimRight(strings.TrimSpace(h), "/")
 		} else if h, _ := oauth["oauth_host"].(string); strings.TrimSpace(h) != "" {
 			oauthHost = strings.TrimRight(strings.TrimSpace(h), "/")
+		} else if h, _ := oauth["host"].(string); strings.TrimSpace(h) != "" {
+			oauthHost = strings.TrimRight(strings.TrimSpace(h), "/")
 		}
 	}
-	return oauthKey, oauthHost, baseURL, exists, nil
+	return oauthKey, oauthHost, baseURL
 }
 
 func (s *NativeService) readOfficialUserInfo(ctx context.Context) (*AccountProfile, int, string) {
@@ -134,9 +118,6 @@ func (s *NativeService) readOfficialUserInfo(ctx context.Context) (*AccountProfi
 	}, http.StatusOK, ""
 }
 
-// readManagedProviderObject reads the raw managed:kimi-code provider object so a
-// switch can change only the OAuth key and restore the complete object on
-// rollback without dropping fields this service does not model.
 func (s *NativeService) readManagedProviderObject(ctx context.Context) (map[string]any, bool, error) {
 	raw, err := s.kap.Request(ctx, http.MethodGet, "/config", nil)
 	if err != nil {
@@ -146,15 +127,21 @@ func (s *NativeService) readManagedProviderObject(ctx context.Context) (map[stri
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return nil, false, err
 	}
+	if cfg == nil {
+		return nil, false, errors.New("官方供应商配置为空")
+	}
 	providers, ok := cfg["providers"].(map[string]any)
-	if !ok {
-		return nil, false, nil
+	if !ok && cfg["providers"] != nil {
+		return nil, false, errors.New("官方供应商配置格式无效")
 	}
 	managed, ok := providers[defaultManagedProviderID].(map[string]any)
-	if !ok || managed == nil {
-		return nil, false, nil
+	if !ok && providers[defaultManagedProviderID] != nil {
+		return nil, false, errors.New("官方账号供应商配置格式无效")
 	}
-	return managed, true, nil
+	if _, ok := managed["oauth"].(map[string]any); !ok && managed["oauth"] != nil {
+		return nil, false, errors.New("官方账号 OAuth 配置格式无效")
+	}
+	return managed, managed != nil, nil
 }
 
 func (s *NativeService) readActiveManagedModel(ctx context.Context, requestedModel string) string {

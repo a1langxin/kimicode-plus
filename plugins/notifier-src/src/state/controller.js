@@ -3,13 +3,14 @@ import { BELL_ICON_PATH, formatBytes } from "../ui/dom.js";
 import { createPanel } from "../ui/panel.js";
 import { createChannelActions } from "./channels.js";
 import { createAuditStore } from "./audit.js";
-import { CHANNEL_TYPE_MAP, STORAGE_CONFIG_KEY, normalizeChannel, normalizeConfig, createDefaultConfig, configSnapshot, wipeChannelDraft, clampInt, normalizeHHMM } from "../model/config.js";
+import { CHANNEL_TYPE_MAP, normalizeChannel, createDefaultConfig, wipeChannelDraft, clampInt, normalizeHHMM } from "../model/config.js";
 import { EVENT_TYPES, EVENT_REPLAY_GRACE_MS, eventStreamIdentityOf, buildMinimalApprovalNotification, buildTurnEventKey, buildRequestErrorKey, buildRecoveryEventKey, isQuotaErrorCode, sanitizeSessionLabel, stableEventTimestampMs, formatIsoTimestamp, formatDurationSec } from "../model/events.js";
 import { cooldownKey, evaluateFilterDecision } from "../model/filter.js";
 import { bytesToBase64, BUILTIN_SOUND_MAP, createAudioPlayer, DEFAULT_BLOB_QUOTA_BYTES, displayBlobName, MAX_BLOB_FILE_BYTES, readFileAsBytes, resolveAudioMime, sanitizeBlobFileName } from "../services/audio.js";
 import { sanitizeErrorText, webhookDedupeKey } from "../services/delivery.js";
 import { applyChannelSummary, channelCanSend } from "../services/vault.js";
 import { LruMap } from "./lru.js";
+import { createConfigStore } from "./config-store.js";
 
 const SEEN_EVENT_LIMIT = 1000;
 function safeSubscribe(ctx, scope, handler) {
@@ -71,7 +72,6 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
   const quotaBlockedSessions = new LruMap(SEEN_EVENT_LIMIT);
   const recentFallbackRecoveries = new LruMap(SEEN_EVENT_LIMIT);
   let vaultRefresh;
-  let configWrites = Promise.resolve();
   const activatedAtMs = Date.now();
   const redact = str => ctx?.redact?.text ? ctx.redact.text(str) : str;
   const errorText = err => sanitizeErrorText(err, redact);
@@ -186,27 +186,6 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
     return vaultRefresh;
   }
 
-  async function loadConfig() {
-    if (!ctx?.storage?.get) return;
-    let rawConfig;
-    try {
-      rawConfig = await ctx.storage.get(STORAGE_CONFIG_KEY);
-    } catch (err) {
-      ctx.log?.("warn", `读取通知配置失败：${errorText(err)}`);
-    }
-    if (disposed) return;
-    state.config = normalizeConfig(rawConfig);
-    state.filterDraft = { ...state.config.filters };
-    bump("header", "tabs", "channels", "rules", "sounds");
-  }
-
-  async function persistConfig() {
-    if (disposed || !ctx?.storage?.set) return;
-    const snapshot = configSnapshot(state.config);
-    const write = configWrites.then(() => ctx.storage.set(STORAGE_CONFIG_KEY, snapshot));
-    configWrites = write.catch(() => {});
-    await write;
-  }
   async function refreshBlobs() {
     if (!ctx?.storage?.blobs?.list) {
       state.blobs.supported = false;
@@ -285,16 +264,19 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
       audioPlayer.stop();
       await ctx.storage.blobs.delete(blobId);
       if (disposed) return;
-      let configChanged = false;
       const targetSoundId = `blob:${blobId}`;
-      for (const ev of EVENT_TYPES) {
-        if (state.config.events[ev.id]?.soundId === targetSoundId) {
-          state.config.events[ev.id].soundId = ev.defaultSound;
-          configChanged = true;
-        }
-      }
-      if (configChanged) {
-        await persistConfig();
+      if (EVENT_TYPES.some(ev => state.config.events[ev.id]?.soundId === targetSoundId)) {
+        await persistConfig(config => {
+          let changed = false;
+          const events = { ...config.events };
+          for (const ev of EVENT_TYPES) {
+            if (events[ev.id]?.soundId === targetSoundId) {
+              events[ev.id] = { ...events[ev.id], soundId: ev.defaultSound };
+              changed = true;
+            }
+          }
+          return changed ? { ...config, events } : config;
+        });
       }
       await refreshBlobs();
       setNotice("ok", `已删除自定义音频「${displayName || blobId}」。`);
@@ -683,13 +665,13 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
   }
   async function updateEventRule(eventId, patch) {
     if (disposed || !state.config.events[eventId]) return;
-    state.config.events[eventId] = {
-      ...state.config.events[eventId],
-      ...patch,
-    };
-    bump("rules");
     try {
-      await persistConfig();
+      const write = persistConfig(config => {
+        const current = config.events[eventId];
+        return current ? { ...config, events: { ...config.events, [eventId]: { ...current, ...patch } } } : config;
+      });
+      bump("rules");
+      await write;
     } catch (err) {
       setNotice("error", `保存事件规则失败：${errorText(err)}`);
     }
@@ -710,7 +692,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
       return;
     }
     state.filterFormError = "";
-    state.config.filters = {
+    const nextFilters = {
       minTurnDurationSec: Math.round(minDur),
       cooldownSec: Math.round(cd),
       dndEnabled: Boolean(state.filterDraft.dndEnabled),
@@ -718,9 +700,10 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
       dndEnd: normalizeHHMM(state.filterDraft.dndEnd, "08:00"),
       dndAllowUrgent: Boolean(state.filterDraft.dndAllowUrgent),
     };
-    state.filterDraft = { ...state.config.filters };
     try {
-      await persistConfig();
+      const write = persistConfig(config => ({ ...config, filters: { ...nextFilters } }));
+      state.filterDraft = { ...nextFilters };
+      await write;
       setNotice("ok", "过滤与静默时段规则已保存并生效。");
     } catch (err) {
       setNotice("error", `保存规则失败：${errorText(err)}`);
@@ -730,10 +713,17 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
 
   async function setMasterVolume(nextVol) {
     if (disposed) return;
-    state.config.audio.masterVolume = clampInt(nextVol, 0, 100, 70);
+    const masterVolume = clampInt(nextVol, 0, 100, 70);
+    let write;
+    try {
+      write = persistConfig(config => ({ ...config, audio: { ...config.audio, masterVolume } }));
+    } catch {
+      setNotice("error", "音量已在当前窗口生效，写入设置失败，请重试。");
+      return;
+    }
     bump("sounds");
     try {
-      await persistConfig();
+      await write;
     } catch {
       setNotice("error", "音量已在当前窗口生效，写入设置失败，请重试。");
     }
@@ -847,6 +837,7 @@ function createNotifierController(ctx, { backgroundMonitoring = true, onDispose 
 
   const isDisposed = () => disposed;
   const { loadAuditLog, appendAudit, clearAuditLog } = createAuditStore({ ctx, state, isDisposed, bump, errorText, setNotice });
+  const { loadConfig, persistConfig } = createConfigStore({ ctx, state, isDisposed, bump, errorText });
   const channelActions = createChannelActions({ state, isDisposed, bump, refreshVaultStatus, coreRequest, persistConfig, setNotice, errorText });
   const renderSurface = createPanel(ctx, {
     state, bump, surfaces, channelActions, testSingleChannel, testAllEnabledChannels, clearAuditLog,

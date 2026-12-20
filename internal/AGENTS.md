@@ -1,12 +1,12 @@
 # Go 核心分层与依赖边界
 
-从[根级所有权说明](../AGENTS.md)进入。使用 `go list` 核对 macOS、Windows 和 Linux 的生产 import。当前 `internal/` 一级共有 **26 个包**，其中包括共享打包规则 `pluginpackage`。`updater/cmd/sign-manifest` 是额外的嵌套命令。迁移与历史支线单独归档，不复用全仓 `L5`（前端宿主注入层）编号。
+从[根级所有权说明](../AGENTS.md)进入。使用 `go list` 核对 macOS、Windows 和 Linux 的生产 import。当前 `internal/` 一级共有 **27 个包**，其中包括共享打包规则 `pluginpackage` 与浏览器扩展桥接 `extbridge`；`desktop/extproto` 和 `desktop/tomlcfg` 分别维护嵌套协议与 TOML 文件事务。`updater/cmd/sign-manifest` 是额外的嵌套命令。迁移与历史支线单独归档，不复用全仓 `L5`（前端宿主注入层）编号。
 
 | 层 | 包 | 职责 |
 | --- | --- | --- |
-| L0 基础设施 | `httpx`、`platform`、`pluginpackage`、`redact`、`security`、`storage`、`webassets` | HTTP 编解码、平台文件与进程锁、插件文件过滤、脱敏、回环与权限防护、SQLite、静态资源嵌入、共享签名/SemVer/摘要/Host UI 归档校验 |
+| L0 基础设施 | `httpx`、`platform`、`pluginpackage`、`redact`、`security`、`storage`、`webassets` | HTTP 编解码、平台文件与进程锁、后台命令及 Git 进程树管理、插件文件过滤、脱敏、回环与权限防护、SQLite、静态资源嵌入、共享签名/SemVer/摘要/Host UI 归档校验 |
 | L1 领域服务 | `cache`、`config`、`credentials`、`provider`、`quota`、`registry`、`scheduler`、`usage` | 缓存和会话记录、核心自身配置、凭据保险库、供应商访问、额度、模型注册、调度、用量账本 |
-| L2 宿主接入与执行桥 | `desktop`、`bridge`、`chat`、`updater` | 官方进程附着、KAP/事件和注入；历史任务桥；独立聊天兼容 API 与现役规划服务；核心更新校验、事务、回滚与监督 |
+| L2 宿主接入与执行桥 | `desktop`、`bridge`、`chat`、`updater`、`extbridge` | 官方进程附着、KAP/事件和注入；历史任务桥；独立聊天兼容 API 与现役规划服务；核心更新校验、事务、回滚与监督；浏览器扩展桥接的本机代理、PAC、证书与系统分流（零上层 import，`desktop` 的 `extproto` 负责上游协议转换） |
 | L3 插件微内核 | `plugins` | 清单、能力授权、身份和生命周期、动作、安全原语、签名更新 |
 | L4 控制面 | `gateway`、`server` | 可选本机兼容模型网关、HTTP 装配和跨层适配 |
 | 迁移与历史支线（独立归档） | `browserstore`、`workspace`、`kctmigration`、`monitormigration` | 仍注册的历史浏览器会话库和工作区 API，以及 KCT/Monitor 迁移路由和启用门禁 |
@@ -23,22 +23,25 @@
 | `credentials` | `httpx`、`storage`；Windows 额外依赖 `platform` |
 | `provider` | `credentials`、`httpx`、`security`、`storage` |
 | `registry`、`usage` | `httpx`、`storage` |
-| `scheduler` | `security`、`storage` |
+| `scheduler` | `platform`、`security`、`storage` |
 | `updater` | `platform`、`security`、`plugins (根)` |
-| `desktop` | `cache`、`config`、`credentials`、`httpx`、`platform`、`provider`、`quota`、`redact`、`registry`、`scheduler`、`security`、`storage`、`updater`、`webassets`、`plugins (根)` |
+| `extbridge` | 无仓库内依赖（仅标准库与平台调用） |
+| `desktop/tomlcfg` | `platform` |
+| `desktop` | `cache`、`config`、`credentials`、`desktop/tomlcfg`、`extbridge`（及嵌套 `desktop/extproto`）、`httpx`、`platform`、`provider`、`quota`、`redact`、`registry`、`scheduler`、`security`、`storage`、`updater`、`webassets`、`plugins (根)` |
 | `bridge` | `desktop`、`httpx`、`redact`、`security`、`storage` |
-| `chat` | `config`、`credentials`、`desktop`、`httpx`、`provider`、`security`、`storage`、`usage` |
-| `plugins` | `credentials`、`httpx`、`pluginpackage`、`redact`、`security`、`storage`、`webassets` |
+| `chat` | `config`、`credentials`、`desktop`、`httpx`、`platform`、`provider`、`security`、`storage`、`usage` |
+| `plugins` | `credentials`、`httpx`、`platform`、`pluginpackage`、`redact`、`security`、`storage`、`webassets` |
 | `gateway` | `config`、`provider`、`security`、`usage` |
 | `browserstore` | `config`、`credentials`、`httpx`、`security`、`storage` |
-| `workspace` | `config`、`httpx`、`storage` |
+| `workspace` | `config`、`httpx`、`platform`、`storage` |
 | `kctmigration`、`monitormigration` | `httpx`、`plugins` |
-| `server` | `browserstore`、`chat`、`config`、`credentials`、`desktop`、`gateway`、`httpx`、`kctmigration`、`monitormigration`、`plugins`、`provider`、`registry`、`scheduler`、`security`、`updater`、`usage`、`webassets`、`workspace`、`plugins (根)` |
+| `server` | `browserstore`、`chat`、`config`、`credentials`、`desktop`、`gateway`、`httpx`、`kctmigration`、`monitormigration`、`platform`、`plugins`、`provider`、`registry`、`scheduler`、`security`、`updater`、`usage`、`webassets`、`workspace`、`plugins (根)` |
 | `plugins (根)` | `pluginpackage` |
 | `updater/cmd/sign-manifest` | `plugins`、`updater`、`plugins (根)` |
 
-- 保持图无环。L0 和 L1 不反向引用宿主实现、插件内核或控制面。L2 既有同层顺序为 `bridge`、`chat` → `desktop` → `updater`。迁移和历史支线由 `server` 按现有路径装配，基础包不向这些支线倒挂。
-- `desktop` 和 `internal/plugins` **互不 import**。二者共同消费 L0 `webassets` 的签名清单、SemVer、内容摘要与 Host UI 归档校验原语；`webassets.EmbeddedHostUIVersion` 是内嵌 Host UI 的独立版本，不用核心版本替代。[`server/plugin_core.go`](server/plugin_core.go) 的 `pluginCore` 适配动作、错误、事件页和 watch generation。`server/server.go` 注入 `UseCore`、watch 清理及生命周期回调。`desktop`、`updater` 使用的根包提供静态元数据或公钥。新增能力通过消费方的小接口加控制面装配，不建立双向依赖。
+- Windows 后台辅助命令用 `platform.BackgroundCommand`；Git 通过 `RunGit` 或 `StartGit` 约束子进程存续时间。调度和会话 Diff 用 `GitReadCommand` 及工作树配置检查；插件的影子索引独立隔离。跨产品共享的 `extbridge` 保持独立，自行设置 Windows 后台命令标志。
+- 保持图无环。L0 和 L1 不反向引用宿主实现、插件内核或控制面。L2 既有同层顺序为 `bridge`、`chat` → `desktop` → `updater`，`desktop` 依赖独立的 `extbridge` 引擎包。迁移和历史支线由 `server` 按现有路径装配，基础包不向这些支线倒挂。
+- `desktop` 和 `internal/plugins` **互不 import**。二者共同消费 L0 `webassets` 的签名清单、SemVer、内容摘要与 Host UI 归档校验原语；`webassets.EmbeddedHostUIVersion` 是内嵌 Host UI 的独立版本，不用核心版本替代。[`server/plugin_core.go`](server/plugin_core.go) 的 `pluginCore` 适配动作、错误、事件页和 watch generation。`server/server.go` 注入 `UseCore` 和 watch 清理，并通过 `server/plugin_lifecycle.go` 接线插件生命周期与规划、调度服务。`desktop`、`updater` 使用的根包提供静态元数据或公钥。新增能力通过消费方的小接口加控制面装配，不建立双向依赖。
 - `internal/config` 保存核心自身设置。核心更新、监督、修复和附着严禁写 `~/.kimi-code/config.toml` 或指定 `KIMI_CODE_HOME` 下的 `config.toml`。官方配置通过 KAP API 管理，直接文件写入只允许 `agents.pool.set` 的必要事务分支走 `desktop/agent_pool_toml.go`，对旧字节做并发校验、原子替换、KAP 回读与条件回滚。保留用户其它字段、注释和现有文件安全检查。
 - `desktop` 的会话和宿主生命周期由官方状态与既有状态机驱动。插件授权、完整性和安装生命周期由 `internal/plugins` 驱动。禁止新增旁路状态或由前端代替安全策略。
 - `bridge` 未被现役控制面导入。`browserstore`、`workspace`、`chat` 的旧 UI 已退役，但服务仍注册路由。清理依据由 [架构蓝图](../docs/PROJECT_LAYERING.md) 持有。

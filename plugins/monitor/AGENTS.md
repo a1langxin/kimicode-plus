@@ -2,17 +2,12 @@
 
 | 项目 | 当前值 |
 | --- | --- |
-| 标识和版本 | `kimicode-plus.monitor` · `Monitor`（状态监控）· `1.1.8` |
-| 最低核心 | `minCoreVersion: 0.2.23`（宿主共享整理总线落地版本；核心侧更新门禁拦截更低核心） |
+| 标识和版本 | `kimicode-plus.monitor` · `Monitor`（状态监控）· `1.1.11` |
+| 最低核心 | `0.2.30`，独立热更新依赖带 `ctx.assets` 的宿主 |
 | 发行 | 四个默认内嵌官方插件之一，支持独立签名热更新 |
 | API 和执行模式 | `apiVersion: 1`，默认 `inline` |
-| 运行时文件 | `plugin.json`、`LICENSE`、`NOTICE`、`renderer.js`、`settings.js` |
+| 运行时文件 | `plugin.json`、`LICENSE`、`NOTICE`、`renderer.js`、`settings.js`、`assets/rive/` 中的脚本、WASM 和模型 |
 
-`renderer.js` 导出 `activate`，`settings.js` 导出 `renderSettings`。两者和 `NOTICE` 由 [Monitor 构建源树](../monitor-src/AGENTS.md)生成。运行时逻辑和样式请在源树维护，变更后从根目录构建和核对。`AGENTS.md` 和 `RELEASE_NOTES.md` 由发布工具排除在运行时摘要与 ZIP 之外。目录元数据和内容摘要交给核心所有者，见[插件改版的五项同步](../AGENTS.md#插件改版的五项同步)。
+`renderer.js` 导出 `activate`，`settings.js` 导出 `renderSettings`。入口、`NOTICE` 和三份 Rive 资产均由[构建源树](../monitor-src/AGENTS.md)生成。从源码根执行 `node plugins/monitor-src/build/bundle.mjs`，再用 `--check` 核对字节。目录、历史摘要、内嵌和归档范围按[插件改版的五项同步](../AGENTS.md#插件改版的五项同步)更新。
 
-```sh
-node plugins/monitor-src/build/bundle.mjs
-node plugins/monitor-src/build/bundle.mjs --check
-```
-
-侧栏通过 `ctx.ui.mount("sidebar")` 仅挂载 Monitor 圆角卡片本体（不附加外置总览条），显示当前会话用量、当前账号额度和各统计窗口的重置时刻。查询失败保留旧数，成功的空余额响应清空已经删除的账户。侧栏与设置共用插件存储，通过配置变更事件同步。宠物渲染由单一状态驱动：空闲静止、回答播放、一次性动作播完即停，折叠/隐藏/失焦/零尺寸统一暂停。侧栏整理的开关只声明所有权，规则由宿主共享整理总线（`Symbol.for("ekdp.sidebar-tidy.v1")`）应用；该总线是硬依赖，`minCoreVersion: 0.2.23` 保证安装它的核心已提供总线，缺失服务的一次性告警仅作为异常环境的兜底诊断，不构成兼容路径。核心动作、宿主事件、兼容桥和独立测试入口见[构建源树](../monitor-src/AGENTS.md)。固定插件 ID 继续供旧独立版迁移门禁识别。
+侧栏挂载 Monitor 圆角卡片，显示当前会话用量、账号额度和各统计窗口的重置时刻。查询失败保留旧数，成功的空余额响应清空已删除的账户。设置与侧栏共用插件存储。宠物可见时才读取 Rive，停用会清理渲染并取消未完成的读取。缺少资源接口的旧宿主仍可显示面板；独立安装的版本要求由核心执行。共享侧栏整理总线、时间基准和独立测试见[构建源树](../monitor-src/AGENTS.md)。固定插件标识供旧独立版迁移门禁识别。
