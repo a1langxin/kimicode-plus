@@ -202,8 +202,9 @@ func kapRequestWasSent(err error) bool {
 }
 
 type KAPClient struct {
-	home   string
-	client *http.Client
+	home          string
+	client        *http.Client
+	sessionWrites sessionWriteGate
 
 	mu    sync.Mutex
 	base  string
@@ -402,10 +403,6 @@ func (k *KAPClient) endpoint() (string, string, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.base, k.token, nil
-}
-
-func (k *KAPClient) Request(ctx context.Context, method, path string, body any) (json.RawMessage, error) {
-	return k.requestWithPrefix(ctx, NativeAPI, method, path, body)
 }
 
 func (k *KAPClient) RequestPinnedOrigin(ctx context.Context, expectedOrigin, method, path string, body any) (json.RawMessage, error) {

@@ -29,7 +29,7 @@
 | --- | --- |
 | 核心 CLI、附着命令与发布工具 | [cmd/AGENTS.md](cmd/AGENTS.md) |
 | 核心包分层、依赖与配置边界 | [internal/AGENTS.md](internal/AGENTS.md) |
-| 宿主附着、KAP、会话状态与注入 | [internal/desktop/AGENTS.md](internal/desktop/AGENTS.md) |
+| 宿主附着、Windows 智能端口避让与自动接入恢复、KAP、会话状态与注入 | [internal/desktop/AGENTS.md](internal/desktop/AGENTS.md) |
 | 插件微内核、能力、签名及隔离 | [internal/plugins/AGENTS.md](internal/plugins/AGENTS.md) |
 | 生产前端构建、注入与退役工作台 | [web/AGENTS.md](web/AGENTS.md) |
 | 官方插件目录、版本同步与模块化 | [plugins/AGENTS.md](plugins/AGENTS.md) |

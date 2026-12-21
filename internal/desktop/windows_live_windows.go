@@ -72,8 +72,8 @@ func attachRunningWindowsMainUnlocked(ctx context.Context, options AttachOptions
 			}
 		}
 	}
-	if !windowsInspectorClosed(InspectorPort) {
-		return nil, errors.New("本机临时调试端口已被占用，请关闭其他调试会话后重试")
+	if windowsInspectorOccupied(ctx) {
+		return nil, errWindowsInspectorBusy
 	}
 	if invalidateErr := invalidateInstalledAttachBeforeInjectUnlocked(options.DataDir); invalidateErr != nil {
 		return nil, markAttachPersistFailed(fmt.Errorf("无法更新接入状态文件，已中止接入以免破坏现有增强桥：%w", invalidateErr))

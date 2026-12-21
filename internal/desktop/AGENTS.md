@@ -9,6 +9,7 @@ L1：`stream` 覆盖 `session_stream_test.go`、`snapshot_retention_test.go`；`
 | 子域 | 维护入口 | 职责 |
 | --- | --- | --- |
 | 宿主附着与 CDP | `attach_*.go`、`auto_attach_background.go`、`cdp*.go`、`inspector_fuse.go`、`launch_agent.go`、`launcher_{darwin,other}.go`、`managed_core_darwin.go`、`pairing.go`、`reopen_sessions.go`、`windows_{attach_state,cdp,host,main}.go` 及 Windows 平台适配 | 实例发现、进程和端口验身、配对、CDP、LaunchAgent、重开会话校验。UI 重附着复用 `attach_service.go` |
+| Windows 智能端口避让与自动接入恢复 | `windows_{background_attach,autostart_windows,port_recovery*,reopen_windows}.go`、`kap_session_writes.go` | Windows 下运行 `go test ./internal/desktop -run '^TestWindowsPort' -count=1`，诊断界面见 [状态测试](../../web/tests/windows-attach-status.test.ts) |
 | Windows 启动与快捷方式 | `windows_launcher*.go`、`windows_shortcut*.go` | 核心运行记录、启动脚本、安装路径；快捷方式目标、跨目录所有权、原生读写和失败恢复 |
 | 常驻恢复 | `resident_options_windows.go`、`resident_task_windows.go`、`resident_options_other.go` | 常驻选项、计划任务与平台适配 |
 | KAP 与事件 | `activity.go`、`event*.go`、`kap*.go`、`mock.go`、`transport.go` | KAP 请求、实例身份、事件与旧桥 |
@@ -36,6 +37,8 @@ L1：`stream` 覆盖 `session_stream_test.go`、`snapshot_retention_test.go`；`
 | 规划流、定时适配、额度与诊断 | `contracts.go`、`diagnostics.go`、`planner_stream.go`、`quota_service.go`、`scheduler_adapter.go` | 宿主契约、日志摘要、规划流、额度刷新和定时适配 |
 
 ### 锁与状态所有权
+
+- Windows 自动接入优先保留窗口，仅对持续的端口冲突重试。先核对授权、安全模式和进程，空闲复核限一秒，倒查前页，桌面输入变化则等待。`kap_session_writes.go` 让发送优先，退出与写入互斥。跨进程锁覆盖 `reopening` 与退出，启动前释放；`attachOpMu` 持至启动完成。自动启动失败只清理验身通过的临时端口，禁止强杀。`mu` 保护 `attach.status.windowsPortRecovery`（状态、端口、程序名、失败原因）。
 
 - Windows 宿主路径优先使用显式参数、已验证的当前进程及安装记录；`launcher-config.json` 保存通过 PE/Electron 校验的实际宿主路径供核心更新与自动接入复用。移动安装目录后可重新发现或用 `--kimi-exe` 指定，不得回退为仅查 `%LOCALAPPDATA%\Programs\Kimi Code`。
 

@@ -72,8 +72,12 @@ func (s *NativeService) attachStatus(ctx context.Context) map[string]any {
 		payload["windowsResident"] = options
 		payload["agent"] = agent
 	}
-	if state := ReadAttachState(config.DataDir); state != nil {
+	state := ReadAttachState(config.DataDir)
+	if state != nil {
 		payload["last"] = state
+	}
+	if report := s.portRecoveryReport(host, state, agent.Enabled && !s.isSafe()); report != nil {
+		payload["windowsPortRecovery"] = report
 	}
 	// The agent cannot be offered when the core does not know its own binary or
 	// the pairing details a background run needs. It is also never offered on a

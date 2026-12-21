@@ -70,6 +70,12 @@ func shouldRefreshWindowsLauncher(opts WindowsLaunchOptions, result *WindowsLaun
 // verifies SID/executable/start-time/PE/fuse/port-owner, attaches via CDP, and
 // persists attach state.
 func RunWindowsLauncher(ctx context.Context, opts WindowsLaunchOptions, deps WindowsLauncherDeps) (*WindowsLaunchResult, error) {
+	return runWindowsLauncher(ctx, opts, deps, func(process *os.Process, _ int) error {
+		return process.Kill()
+	})
+}
+
+func runWindowsLauncher(ctx context.Context, opts WindowsLaunchOptions, deps WindowsLauncherDeps, cleanupInspector func(*os.Process, int) error) (_ *WindowsLaunchResult, launchErr error) {
 	if strings.TrimSpace(opts.DataDir) == "" {
 		return nil, errors.New("Windows 启动器缺少 --data-dir")
 	}
@@ -180,7 +186,9 @@ func RunWindowsLauncher(ctx context.Context, opts WindowsLaunchOptions, deps Win
 	defer func() {
 		if spawned != nil {
 			if !inspectorClosed {
-				_ = spawned.Kill()
+				if err := cleanupInspector(spawned, inspectorPort); err != nil {
+					launchErr = errors.Join(launchErr, err)
+				}
 			}
 			_ = spawned.Release()
 		}

@@ -159,6 +159,9 @@ func tryWindowsBackgroundAttach(s *NativeService, cfg AttachConfig, candidates m
 		readLease:       func() *WindowsLauncherState { return ReadWindowsLauncherState(cfg.DataDir) },
 		readAttachState: func() map[string]any { return ReadAttachState(cfg.DataDir) },
 		attach:          AttachNative,
+		portBusy: func(ctx context.Context, proc WindowsProcessInfo) time.Duration {
+			return s.recoverWindowsPort(ctx, cfg, proc)
+		},
 		recordInstalled: func(proc WindowsProcessInfo, result *AttachResult) error {
 			return recordWindowsAttachInstalled(cfg.DataDir, proc, result)
 		},

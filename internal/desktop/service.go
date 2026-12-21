@@ -103,6 +103,7 @@ type NativeService struct {
 	updater              *updater.Manager
 	hostUI               *HostUIManager
 	attach               AttachConfig
+	portRecovery         windowsPortRecovery
 	attachOpMu           sync.Mutex
 	reattachMu           sync.Mutex
 	reattachPending      bool

@@ -501,7 +501,7 @@ func discoverHostPlatform(ctx context.Context, profile, dataDir string) (map[str
 		"debugInstance":   debug,
 		"dailyInstance":   profile == "",
 		"fuse":            fuse,
-		"inspectorBusy":   false,
+		"inspectorBusy":   windowsInspectorOccupied(ctx),
 		"consentRequired": profile == "",
 		"platform":        hostPlatformName,
 	}
@@ -673,23 +673,9 @@ func RunWindowsLauncherPlatform(ctx context.Context, opts WindowsLaunchOptions) 
 		return nil, err
 	}
 	opts.KimiExecutable = kimiExe
-	result, err := RunWindowsLauncher(ctx, opts, WindowsLauncherDeps{
-		CurrentSID:      windowsCurrentSID,
-		ListProcesses:   windowsListProcessesForAttach(opts.DataDir, opts.Profile, opts.KimiExecutable),
-		ListListeners:   windowsListListeners,
-		ListConnections: windowsListConnections,
-		RefreshLauncher: refreshWindowsLauncherScript,
-		VerifyBinary:    VerifyWindowsBinaryFile,
-		SpawnDetached: func(executable string, args []string) (int, error) {
-			return windowsSpawnDetached(executable, args, opts.KimiHome)
-		},
-		SpawnInspectable: func(executable string, args []string) (*os.Process, error) {
-			return windowsSpawnInspectable(executable, args, opts.KimiHome)
-		},
-		PickPort:      PickFreeLoopbackPort,
-		AttachCDP:     AttachWindowsCDP,
-		AttachRunning: attachRunningWindowsMain,
-	})
+	deps := windowsPlatformLauncherDeps(opts)
+	deps.RefreshLauncher = refreshWindowsLauncherScript
+	result, err := RunWindowsLauncher(ctx, opts, deps)
 	if shouldRefreshWindowsLauncher(opts, result, err) {
 		if refreshErr := refreshWindowsLauncherScript(opts); refreshErr != nil {
 			return result, refreshErr

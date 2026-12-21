@@ -175,21 +175,17 @@ export function SettingsWindow({
 
 type AttachStatus = WindowsAttachReport & {
   windowsResident?: { configured: boolean; recovery: boolean; memory: boolean; daily: boolean };
-  platform?: string;
   autoAttachKind?: string;
   host: {
-    running?: boolean;
     reason?: string;
     pid?: number;
     isolated?: boolean;
     dailyInstance?: boolean;
-    debugInstance?: boolean;
     fuse?: string;
     inspectorBusy?: boolean;
     consentRequired?: boolean;
     appVersion?: string;
     electron?: string;
-    debugPort?: number;
     debugPortWarning?: string;
   };
   agent: { enabled: boolean; path?: string; error?: string; needsMigration?: boolean; corePath?: string; launcherPath?: string; legacyCorePresent?: boolean };
@@ -1071,8 +1067,6 @@ function DiagnosticsSection({
     }
   }, [host, onContractsChange, reloadContracts]);
 
-  const refreshAttach = useCallback(() => { void reload(); }, [reload]);
-
   useEffect(() => {
     void reload();
   }, [reload]);
@@ -1187,6 +1181,7 @@ function DiagnosticsSection({
                   ? "开启后，登录系统时会启动增强核心。关闭后仅停用下次开机自动接入，当前运行中的核心会平滑接管并保持连接。"
                   : "开启后，登录系统时会启动增强核心。像平常一样打开 Kimi Code 即可自动接入。"))
               : status.unavailableReason}
+            {status.platform === "windows" && status.available && !status.agent.needsMigration ? "开启自动接入后，遇到端口冲突且确认所有会话空闲时可能自动重开；会话忙碌或状态不明时会等待。" : ""}
           </small>
         </span>
         <Toggle
@@ -1239,7 +1234,7 @@ function DiagnosticsSection({
       {status.platform === "windows" ? <div className="ekds-row">
         <div className="ekds-row-label">
           <strong>当前接入</strong>
-          <WindowsAttachStatusPanel status={status} host={host} refresh={refreshAttach} />
+          <WindowsAttachStatusPanel status={status} host={host} refresh={reload} />
         </div>
       </div> : null}
     </div>
@@ -1264,7 +1259,7 @@ function DiagnosticsSection({
             {isWindowsLauncher && status.host.debugPort ? (
               <div><dt>本机调试端口</dt><dd className="num">127.0.0.1:{status.host.debugPort}</dd></div>
             ) : (
-              <div><dt>临时调试端口</dt><dd>{status.host.inspectorBusy ? "已被占用，本次不会接入" : "空闲"}</dd></div>
+              <div><dt>临时调试端口</dt><dd>{status.host.inspectorBusy ? (status.platform === "windows" ? "已被占用" : "已被占用，本次不会接入") : "空闲"}</dd></div>
             )}
             {status.host.debugInstance ? <div><dt>启动参数</dt><dd>带调试参数的实例，不会自动接入</dd></div> : null}
           </dl> : null}

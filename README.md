@@ -1,8 +1,8 @@
 # KimiCode+ 修改版｜按模型指定子代理的思考强度
 
-> **配套插件：[Kimi++ 增强插件 · 查看七款插件](https://github.com/a1langxin/KimiPlus-Plugins#readme) · [安装教程](https://github.com/a1langxin/KimiPlus-Plugins#安装与启用)**
+> **配套插件：[Kimi++ 增强插件 · 查看八款插件](https://github.com/a1langxin/KimiPlus-Plugins#readme) · [安装教程](https://github.com/a1langxin/KimiPlus-Plugins#安装与启用)**
 >
-> 子代理模型池已内置。想给模型设置图片输入和可选思考档位，可以搭配「模型管理」。同一仓库还提供技能、MCP、Git、钩子、秘塔联网和聊天图片预览，按需安装即可。
+> 子代理模型池已内置。想给模型设置图片输入和可选思考档位，可以搭配「模型管理」。同一仓库还提供技能、MCP、Git、钩子、Token 预算提醒、秘塔联网和聊天图片预览，按需安装即可。
 
 从 [wssz527/kimicode-plus v0.2.28](https://github.com/wssz527/kimicode-plus/tree/v0.2.28) 分支，参照 [上游 v0.2.32](https://cnb.cool/wssz527/kimicode-plus/-/releases/tag/v0.2.32) 更新的个人 Fork · `0.2.32` · Windows x64
 
@@ -21,6 +21,15 @@
 这个版本也保留了长会话内存优化和 Windows 异常恢复。
 
 [下载 Windows 版及源码](https://github.com/a1langxin/kimicode-plus/archive/refs/heads/main.zip) · [Windows 使用说明](发行/使用说明.txt) · [本地文件校验值](发行/SHA256SUMS) · [原项目功能介绍](https://github.com/wssz527/kimicode-plus/blob/v0.2.28/README.md)
+
+## 修改版自研特色 · 智能端口避让与自动接入恢复（Windows）
+
+同时使用 ZCode 和 Kimi Code 时，即使其他程序占用了 `9229` 端口，也可以让它继续运行。更新后，先从托盘完全退出 Kimi Code，再双击 `发行/启动本地修改版.cmd`。在 **设置 → KimiCode+ → 状态与诊断** 确认「随 Kimi Code 启动自动接入」已开启，之后照常打开 Kimi Code 即可。
+
+- **优先保留窗口。** 核心先尝试直接接入，已有受信的兼容通道时也会尝试使用它。首次发现端口冲突后会稍等再检查，端口腾出来就直接接入。
+- **等所有会话空闲再换端口。** 有任务在跑、等待审批或回复、检查结果不完整，或者最后复核期间电脑上有新的键鼠操作，都会保留窗口，约每 30 秒再试一次。复核只比较 Windows 提供的最近输入时间。
+- **自动重开。** 如果端口持续被同一个程序占用，核心会在确认所有会话空闲、客户端身份与端口占用者都没变后，自动请求 Kimi Code 正常退出，再用空闲的本机端口打开并核对接入结果。若重开失败，同一核心会停止对这个进程发起重开，窗口仍在时继续尝试原位接入。
+- **查看接入结果。** 在「状态与诊断 → 当前接入」查看接入方式、避让进度和本次核心运行期间最近一次冲突的端口及程序名。
 
 ## 本期更新 · 0.2.32 同步
 
