@@ -1,4 +1,3 @@
-import type { PluginUpdateStatus } from '../api.js';
 import {
   createBridgeTransport,
   createInstallSession,
@@ -15,7 +14,6 @@ import {
   type SlotEnginePluginHooks,
 } from './slot-engine.js';
 import type {
-  PluginUpdateBannerItem,
   RendererInstallOptions,
   RendererInstallResult,
   RendererState,
@@ -71,15 +69,6 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     settingsActiveTab: null,
     settingsRelease: null,
     settingsObserver: null,
-    pluginUpdates: [],
-    pluginUpdateBusy: false,
-    pluginUpdateNote: '',
-    pluginUpdateError: '',
-    updatePill: null,
-    updatePopover: null,
-    updateOutside: null,
-    updateKeydown: null,
-    updatePillDigest: '',
     officialSections: new Map(),
     officialAuthRefresh: null,
     officialPluginsTabActive: false,
@@ -179,8 +168,6 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
     deactivateSettings,
     applyFeatures,
     refreshFeatures,
-    setFeatureNoticeVersion,
-    applyPluginUpdates,
     syncNativeEntries,
     removeEntry,
     ensure,
@@ -390,9 +377,6 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
   }
 
   state.unsubscribeFeatures = makeHost(() => {}).subscribe('features', value => applyFeatures(value, false));
-  if (options.surface === 'host') {
-    void transport.request('update.status').then(status => setFeatureNoticeVersion(status?.currentVersion)).catch(() => {});
-  }
 
   let previousSession = activeSession();
   if (previousSession && shouldWatchActiveSession(state)) void syncActiveSessionWatch(previousSession);
@@ -512,62 +496,22 @@ export async function installNativeRenderer(options: RendererInstallOptions): Pr
   });
 
   const focusSyncGate = createFocusSyncGate(15000);
-  let pluginUpdatesRequest = 0;
-  const refreshPluginUpdates = async () => {
-    if (options.surface !== 'host' || state.removed || isStale()) return;
-    const request = ++pluginUpdatesRequest;
-    try {
-      const updatesRes: PluginUpdateStatus = await bridge.coreFetch('GET', '/plugins/updates');
-      if (state.removed || isStale() || request !== pluginUpdatesRequest) return;
-      const next: PluginUpdateBannerItem[] = [];
-      for (const [id, upd] of Object.entries(updatesRes?.items ?? {})) {
-        if (!upd?.installed || !upd.updateAvailable) continue;
-        next.push({
-          id,
-          name: upd.name || id,
-          currentVersion: upd.currentVersion,
-          latestVersion: upd.latestVersion,
-          canApply: upd.canApply === true,
-          canBatch: upd.canApply === true && typeof upd.requiresCoreUpdate === 'boolean',
-          cannotApplyReason: upd.cannotApplyReason,
-          requiresCoreUpdate: !upd.canApply && (upd.requiresCoreUpdate ?? (upd.hostCompatible === false && Boolean(upd.minCoreVersion))),
-          needsConsent: upd.needsConsent === true,
-          addedCapabilities: Array.isArray(upd.addedCapabilities) ? upd.addedCapabilities : [],
-          addedPrivileged: Array.isArray(upd.addedPrivileged) ? upd.addedPrivileged : [],
-        });
-      }
-      applyPluginUpdates(next);
-    } catch {
-      // ignore transient plugin update read errors on startup/offline
-    }
-  };
   const runPluginSync = () => {
     focusSyncGate.markSynced();
     return syncPlugins();
   };
   const pluginEventHost = makeHost(() => {});
   const unsubFeatures = pluginEventHost.subscribe('features', () => { void runPluginSync(); });
-  const unsubPlugins = pluginEventHost.subscribe('plugins', (event: any) => {
-    if (event?.type === 'plugins.updates_checked') {
-      void refreshPluginUpdates();
-      return;
-    }
-    void runPluginSync();
-    void refreshPluginUpdates();
-  });
+  const unsubPlugins = pluginEventHost.subscribe('plugins', () => { void runPluginSync(); });
   state.unsubscribePlugins = () => { unsubFeatures(); unsubPlugins(); };
   void runPluginSync();
-  if (options.surface === 'host') {
-    void refreshPluginUpdates();
-  }
 
   function pluginRefresh() {
     if (document.visibilityState === 'hidden') return;
     if (!focusSyncGate.shouldSync()) return;
     void runPluginSync();
-    if (options.surface === 'host') void refreshPluginUpdates();
   }
-  slotEngine.setListeners({ pluginRefresh, refreshPluginUpdates });
+  slotEngine.setListeners({ pluginRefresh });
   document.addEventListener('visibilitychange', pluginRefresh);
   window.addEventListener('focus', pluginRefresh);
   return { status: 'installed', surface: 'host', domRevision: 1, themeEpoch };

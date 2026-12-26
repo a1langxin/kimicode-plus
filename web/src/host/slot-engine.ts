@@ -1,9 +1,5 @@
-import type { PluginUpdateRequest } from '../api.js';
 import { markSelfManaged } from './dom-observer.js';
 import { createOfficialSettingsPlugins } from './official-settings-plugins.js';
-import { placeUpdatePill, updatePillReference, UPDATE_SURFACE_STYLES } from './update-titlebar.js';
-import { createFeatureNotice, FEATURE_NOTICE_ICON } from './feature-notice.js';
-import { appendReleaseNotes, appendUpdateAction } from './update-popover.js';
 import type { NativeTurnOrigin, SessionView } from '../native.js';
 import type {
   DOMContractEvaluation,
@@ -17,7 +13,6 @@ import type {
   OfficialPanelContract,
   PluginFaultIdentity,
   PluginPanelRecord,
-  PluginUpdateBannerItem,
   RendererInstallOptions,
   RendererState,
   SettingsSlotSection,
@@ -34,7 +29,6 @@ const ENTRY_ICONS = {
   split: 'M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z M12 4v16',
 };
 
-const UPDATE_ICON = '<svg class="upd-pill-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"></path><path d="m7 10 5 5 5-5"></path><path d="M5 20h14"></path></svg>';
 export const NATIVE_RENDERER_STYLES = `
     /* light-dark() resolves from the element's color-scheme property, not from
        the host's data attribute. A standalone window is about:blank, so nothing
@@ -110,7 +104,6 @@ export const NATIVE_RENDERER_STYLES = `
     .ekd-picker-list strong,.ekd-picker-list small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .ekd-picker-list small{margin-top:2px;color:var(--color-text-secondary,#aaa);font-size:11px}
     .ekd-picker-foot,.ekd-picker-empty{margin:10px 18px 16px;color:var(--color-text-secondary,#aaa);font-size:11px}
-    ${UPDATE_SURFACE_STYLES}
     [data-ekdp-keepalive-collapsed="true"]{display:none!important}
     .wb-keepalive-probe{margin:6px 0;padding:4px 10px;border:1px solid var(--color-line,light-dark(#0002,#fff2));border-radius:8px;color:var(--color-text-muted,var(--color-text-secondary,light-dark(#5c6370,#aaa)));font-size:12px}
     .wb-keepalive-probe>summary{cursor:pointer;display:flex;align-items:center;gap:6px;user-select:none;list-style:none}
@@ -807,9 +800,6 @@ export interface SlotEngine {
   detachSettings(): void;
   applyFeatures(next: { multiSession?: boolean } | null | undefined, initial: boolean): void;
   refreshFeatures(): Promise<void>;
-  setFeatureNoticeVersion(version?: string): void;
-  applyPluginUpdates(items: PluginUpdateBannerItem[]): void;
-  disposeUpdateSurface(): void;
   syncNativeEntries(): void;
   removeEntry(action: string): void;
   ensure(urgent?: boolean): void;
@@ -829,7 +819,6 @@ export interface SlotEngine {
     onConfigSaved?: (() => void) | null;
     onAccountSwitched?: (() => void) | null;
     pluginRefresh?: (() => void) | null;
-    refreshPluginUpdates?: (() => Promise<void> | void) | null;
   }): void;
   createRemove(): () => Promise<void>;
 }
@@ -874,7 +863,6 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
   let onConfigSaved: (() => void) | null = null;
   let onAccountSwitched: (() => void) | null = null;
   let pluginRefresh: (() => void) | null = null;
-  let refreshPluginUpdates: (() => Promise<void> | void) | null = null;
   const syncSettingsFallback = () => {
     if (state.contracts && !state.removed) pluginHooks.syncPluginSettingsSlots(state.contracts);
   };
@@ -1277,387 +1265,6 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     if (state.settingsActiveTab) markSettingsActive();
   }
 
-  // --- Plugin update pill & feature notice ---------------------------------
-  const PLUGIN_UPDATE_DISMISS_KEY = 'ekd.pluginUpdateDismissed';
-  let featureNoticeVersion: string | undefined;
-  const featureNotice = createFeatureNotice({
-    isPluginUpdateVisible: pluginUpdateVisible,
-    onSeen: () => syncUpdatePill(),
-    closePopoverIfIdle: () => closeUpdatePopover(),
-  });
-  function pluginUpdatesSignature(items: PluginUpdateBannerItem[]): string {
-    return items
-      .map(item => `${item.id}@${item.latestVersion}`)
-      .sort()
-      .join(',');
-  }
-  function pluginUpdatesDismissed(items: PluginUpdateBannerItem[]): boolean {
-    const sig = pluginUpdatesSignature(items);
-    if (!sig) return false;
-    try {
-      if (window.sessionStorage.getItem(PLUGIN_UPDATE_DISMISS_KEY) === sig) return true;
-      return window.localStorage.getItem(PLUGIN_UPDATE_DISMISS_KEY) === sig;
-    } catch {
-      return false;
-    }
-  }
-  function writePluginUpdatesDismissed(sig: string): void {
-    try {
-      if (sig) {
-        window.localStorage.setItem(PLUGIN_UPDATE_DISMISS_KEY, sig);
-        window.sessionStorage.setItem(PLUGIN_UPDATE_DISMISS_KEY, sig);
-      } else {
-        window.localStorage.removeItem(PLUGIN_UPDATE_DISMISS_KEY);
-        window.sessionStorage.removeItem(PLUGIN_UPDATE_DISMISS_KEY);
-      }
-    } catch {}
-  }
-  function applicablePluginUpdates(): PluginUpdateBannerItem[] {
-    return state.pluginUpdates.filter(item => item.canApply);
-  }
-  function pluginUpdateVisible(): boolean {
-    if (state.pluginUpdateBusy) return true;
-    return state.pluginUpdates.length > 0 && !pluginUpdatesDismissed(state.pluginUpdates);
-  }
-  function closeUpdatePopover(): void {
-    if (state.updateOutside) {
-      document.removeEventListener('pointerdown', state.updateOutside, true);
-      state.updateOutside = null;
-    }
-    if (state.updateKeydown) {
-      document.removeEventListener('keydown', state.updateKeydown, true);
-      state.updateKeydown = null;
-    }
-    window.removeEventListener('resize', positionUpdatePopover);
-    state.updatePopover?.remove();
-    state.updatePopover = null;
-  }
-  function positionUpdatePopover(): void {
-    const popover = state.updatePopover;
-    const pill = state.updatePill;
-    if (!popover || !pill) return;
-    const rect = pill.getBoundingClientRect();
-    const width = Math.min(348, Math.max(272, window.innerWidth - 24));
-    popover.style.width = `${width}px`;
-    const height = popover.offsetHeight || 300;
-    let left = Math.min(rect.right - width, window.innerWidth - width - 12);
-    if (left < 12) left = 12;
-    let top = rect.bottom + 8;
-    if (top + height > window.innerHeight - 12) top = Math.max(12, rect.top - height - 8);
-    popover.style.left = `${Math.round(left)}px`;
-    popover.style.top = `${Math.round(Math.max(12, top))}px`;
-  }
-  async function runBatchPluginUpdates(confirmPrivileged: boolean): Promise<void> {
-    if (state.pluginUpdateBusy || state.removed) return;
-    const targets = state.pluginUpdates.filter(item => item.canBatch);
-    if (targets.length === 0 || (!confirmPrivileged && targets.some(item => item.addedPrivileged.length > 0))) return;
-    state.pluginUpdateBusy = true;
-    state.pluginUpdateError = '';
-    const failures: string[] = [];
-    let updatedCount = 0;
-    for (let i = 0; i < targets.length; i += 1) {
-      if (state.removed) return;
-      const item = targets[i]!;
-      state.pluginUpdateNote = `正在更新「${item.name}」（${i + 1}/${targets.length}）…`;
-      syncUpdatePill();
-      try {
-        const request: PluginUpdateRequest = {
-          installedOnly: true,
-          expectedVersion: item.latestVersion,
-          confirmCapabilities: true,
-          confirmPrivileged: confirmPrivileged && item.addedPrivileged.length > 0,
-        };
-        await bridge.coreFetch('POST', `/plugins/${encodeURIComponent(item.id)}/update`, request);
-        updatedCount += 1;
-      } catch (cause: any) {
-        failures.push(`${item.name}：${cause?.message || '更新失败'}`);
-      }
-    }
-    state.pluginUpdateBusy = false;
-    if (failures.length > 0) {
-      state.pluginUpdateNote = updatedCount > 0 ? `已更新 ${updatedCount} 个插件，部分失败：` : '';
-      state.pluginUpdateError = failures.join('；');
-    } else {
-      state.pluginUpdateNote = `已完成 ${updatedCount} 个已安装插件更新。`;
-      state.pluginUpdateError = '';
-    }
-    try {
-      await refreshPluginUpdates?.();
-    } catch {}
-    syncUpdatePill();
-  }
-  function paintUpdatePopover(): void {
-    const popover = state.updatePopover;
-    if (!popover) return;
-    const showPlugins = pluginUpdateVisible();
-    const pluginsToShow = showPlugins ? state.pluginUpdates : [];
-    const hasPlugins = showPlugins || Boolean(state.pluginUpdateError);
-    const targets = pluginsToShow.filter(item => item.canBatch);
-    popover.replaceChildren();
-    if (!hasPlugins) {
-      if (!featureNotice.visible(featureNoticeVersion)) return;
-      featureNotice.renderPopover(featureNoticeVersion, {
-        el: <T extends HTMLElement>(tag: string) => markSelfManaged(document.createElement(tag) as T),
-        appendNotes: appendReleaseNotes,
-        appendAction: appendUpdateAction,
-        closePopover: closeUpdatePopover,
-        syncPill: syncUpdatePill,
-        openSettings,
-        popover,
-      });
-      return;
-    }
-
-    const head = markSelfManaged(document.createElement('div'));
-    head.className = 'ekd-upd-head';
-    const title = markSelfManaged(document.createElement('strong'));
-    title.className = 'ekd-upd-title';
-    title.textContent = state.pluginUpdateBusy ? '正在更新已安装插件' : `发现 ${pluginsToShow.length} 个已安装插件更新`;
-    const meta = markSelfManaged(document.createElement('span'));
-    meta.className = 'ekd-upd-meta';
-    meta.textContent = 'KimiCode+ · 已安装官方插件热更新';
-    const close = markSelfManaged(document.createElement('button'));
-    close.type = 'button';
-    close.className = 'ekd-upd-close';
-    close.setAttribute('aria-label', '关闭更新提示');
-    close.textContent = '×';
-    close.addEventListener('click', event => {
-      event.preventDefault();
-      event.stopPropagation();
-      closeUpdatePopover();
-    });
-    const heading = markSelfManaged(document.createElement('div'));
-    heading.className = 'ekd-upd-heading';
-    heading.append(title, meta);
-    head.append(heading, close);
-
-    const body = markSelfManaged(document.createElement('div'));
-    body.className = 'ekd-upd-body';
-    const box = markSelfManaged(document.createElement('div'));
-    box.className = 'ekd-upd-plugin-box';
-    if (state.pluginUpdateNote) {
-      const note = markSelfManaged(document.createElement('p'));
-      note.className = 'ekd-upd-message';
-      note.textContent = state.pluginUpdateNote;
-      box.append(note);
-    }
-    if (state.pluginUpdateError) {
-      const err = markSelfManaged(document.createElement('p'));
-      err.className = 'ekd-upd-message is-error';
-      err.textContent = state.pluginUpdateError;
-      box.append(err);
-    }
-    if (pluginsToShow.length > 0) {
-      const list = markSelfManaged(document.createElement('div'));
-      list.className = 'ekd-upd-plugin-list';
-      for (const item of pluginsToShow) {
-        const row = markSelfManaged(document.createElement('div'));
-        row.className = 'ekd-upd-plugin-row';
-        const copy = markSelfManaged(document.createElement('div'));
-        copy.className = 'ekd-upd-plugin-copy';
-        const name = markSelfManaged(document.createElement('span'));
-        name.className = 'ekd-upd-plugin-name';
-        name.textContent = item.name || item.id;
-        const ver = markSelfManaged(document.createElement('span'));
-        ver.className = 'ekd-upd-plugin-ver';
-        ver.textContent = `v${item.currentVersion} → v${item.latestVersion}`;
-        copy.append(name, ver);
-        if (item.canApply && (item.needsConsent || item.addedCapabilities.length > 0)) {
-          const capabilities = markSelfManaged(document.createElement('span'));
-          capabilities.className = 'ekd-upd-plugin-permissions';
-          capabilities.textContent = item.addedCapabilities.length > 0
-            ? `新增权限：${item.addedCapabilities.join('、')}`
-            : '更新需要确认新增权限';
-          copy.append(capabilities);
-        }
-        if (item.canApply && item.addedPrivileged.length > 0) {
-          const privileged = markSelfManaged(document.createElement('span'));
-          privileged.className = 'ekd-upd-plugin-permissions';
-          privileged.textContent = `新增高权限：${item.addedPrivileged.join('、')}`;
-          copy.append(privileged);
-        }
-        const tag = markSelfManaged(document.createElement('span'));
-        tag.className = `ekd-upd-plugin-tag${item.canApply ? '' : ' is-blocked'}`;
-        tag.textContent = item.canApply ? '可热更新' : (item.requiresCoreUpdate ? '需先升核心' : '暂不可更新');
-        if (!item.canApply && item.cannotApplyReason) tag.title = item.cannotApplyReason;
-        row.append(copy, tag);
-        list.append(row);
-      }
-      box.append(list);
-    }
-    body.append(box);
-
-    const foot = markSelfManaged(document.createElement('div'));
-    foot.className = 'ekd-upd-foot';
-    const links = markSelfManaged(document.createElement('div'));
-    links.className = 'ekd-upd-links';
-    appendUpdateAction(links, '打开插件页', 'ekd-upd-link', () => {
-      closeUpdatePopover();
-      void openSettings('plugins-ekd').catch(() => {});
-    });
-    const actions = markSelfManaged(document.createElement('div'));
-    actions.className = 'ekd-upd-actions';
-    if (pluginsToShow.length > 0 && !state.pluginUpdateBusy) {
-      const sigToDismiss = pluginUpdatesSignature(pluginsToShow);
-      appendUpdateAction(actions, '忽略本次更新', 'ekd-upd-secondary', () => {
-        writePluginUpdatesDismissed(sigToDismiss);
-        closeUpdatePopover();
-        syncUpdatePill();
-      });
-    }
-    if (targets.length > 0 || state.pluginUpdateBusy) {
-      const needsPrivileged = targets.some(item => item.addedPrivileged.length > 0);
-      const needsConsent = targets.some(item => item.needsConsent || item.addedCapabilities.length > 0);
-      const confirmPrivileged = needsPrivileged ? markSelfManaged(document.createElement('input')) : null;
-      if (confirmPrivileged && !state.pluginUpdateBusy) {
-        const risk = markSelfManaged(document.createElement('label'));
-        risk.className = 'ekd-upd-plugin-risk';
-        confirmPrivileged.type = 'checkbox';
-        const riskText = markSelfManaged(document.createElement('span'));
-        riskText.textContent = '新增高权限可能允许插件访问敏感数据或执行操作。我已核对并同意授予这些权限。';
-        risk.append(confirmPrivileged, riskText);
-        body.append(risk);
-      } else if (needsConsent && !state.pluginUpdateBusy) {
-        const consent = markSelfManaged(document.createElement('p'));
-        consent.className = 'ekd-upd-message';
-        consent.textContent = '点击「一键全部更新」即同意授予以上新增权限。';
-        body.append(consent);
-      }
-      const batchButton = appendUpdateAction(
-        actions,
-        state.pluginUpdateBusy ? '更新中…' : '一键全部更新',
-        'ekd-upd-primary',
-        () => {
-          if (batchButton.disabled || state.pluginUpdateBusy) return;
-          void runBatchPluginUpdates(Boolean(confirmPrivileged?.checked));
-        },
-      );
-      batchButton.disabled = state.pluginUpdateBusy || needsPrivileged;
-      confirmPrivileged?.addEventListener('change', () => {
-        batchButton.disabled = state.pluginUpdateBusy || !confirmPrivileged.checked;
-      });
-    }
-    foot.append(links);
-    if (actions.childElementCount > 0) foot.append(actions);
-    popover.append(head, body);
-    popover.append(foot);
-  }
-  function openUpdatePopover(): void {
-    if (state.updatePopover || !state.updatePill || state.removed) return;
-    const popover = markSelfManaged(document.createElement('div'));
-    popover.className = 'ekd-upd-pop';
-    popover.dataset.ekdUpdatePopover = 'true';
-    popover.setAttribute('role', 'dialog');
-    popover.setAttribute('aria-label', 'KimiCode+ 更新');
-    document.body.append(popover);
-    state.updatePopover = popover;
-    paintUpdatePopover();
-    positionUpdatePopover();
-    state.updateOutside = (event: Event) => {
-      const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
-      if (path.includes(popover) || (state.updatePill && path.includes(state.updatePill))) return;
-      closeUpdatePopover();
-    };
-    state.updateKeydown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeUpdatePopover();
-    };
-    document.addEventListener('pointerdown', state.updateOutside, true);
-    document.addEventListener('keydown', state.updateKeydown, true);
-    window.addEventListener('resize', positionUpdatePopover);
-  }
-  function syncUpdatePill(): void {
-    const hasPluginUpd = pluginUpdateVisible();
-    const isFeatureOnly = !hasPluginUpd && featureNotice.visible(featureNoticeVersion);
-    const tail = !state.removed && (hasPluginUpd || isFeatureOnly) ? module.findChatHeaderTail(document) : null;
-    if (!tail) {
-      if (!state.updatePill && !state.updatePopover) return;
-      closeUpdatePopover();
-      state.updatePill?.remove();
-      state.updatePill = null;
-      state.updatePillDigest = '';
-      return;
-    }
-    const pillState = state.pluginUpdateBusy ? 'downloading' : isFeatureOnly ? 'feature' : 'available';
-    const applicableCount = hasPluginUpd ? applicablePluginUpdates().length : 0;
-    const label = state.pluginUpdateBusy ? '正在更新插件…'
-      : isFeatureOnly ? '新功能：浏览器扩展'
-      : applicableCount > 0 ? `${applicableCount} 个插件可更新` : '有插件新版本';
-    const digest = [
-      pillState,
-      JSON.stringify(state.pluginUpdates),
-      state.pluginUpdateNote,
-      state.pluginUpdateError,
-      isFeatureOnly ? featureNoticeVersion : '',
-    ].join('|');
-    const before = updatePillReference(tail);
-    if (!state.updatePill) {
-      const pill = markSelfManaged(document.createElement('button'));
-      pill.type = 'button';
-      pill.className = 'upd-pill';
-      pill.dataset.ekdUpdatePill = 'true';
-      pill.addEventListener('click', event => {
-        event.preventDefault();
-        event.stopPropagation();
-        if (state.updatePopover) closeUpdatePopover();
-        else openUpdatePopover();
-      });
-      state.updatePill = pill;
-    }
-    const pill = state.updatePill;
-    placeUpdatePill(tail, pill, before);
-    if (digest === state.updatePillDigest) {
-      if (state.updatePopover) positionUpdatePopover();
-      return;
-    }
-    state.updatePillDigest = digest;
-    pill.dataset.state = pillState;
-    pill.setAttribute('aria-label', `KimiCode+ ${label}`);
-    if (applicableCount > 0) {
-      pill.title = `${applicableCount} 个已安装插件有新版本，点击查看`;
-    } else if (isFeatureOnly) {
-      pill.title = 'KimiCode+ 新功能：浏览器扩展桥接（点击查看，看过即收起）';
-    } else {
-      pill.title = label;
-    }
-    pill.replaceChildren();
-    const icon = markSelfManaged(document.createElement('span'));
-    icon.className = 'upd-pill-icon-wrap';
-    icon.innerHTML = isFeatureOnly ? FEATURE_NOTICE_ICON : UPDATE_ICON;
-    const text = markSelfManaged(document.createElement('span'));
-    text.className = 'upd-pill-text';
-    text.textContent = label;
-    pill.append(icon, text);
-    if (state.updatePopover) {
-      paintUpdatePopover();
-      positionUpdatePopover();
-    }
-  }
-  function setFeatureNoticeVersion(version?: string): void {
-    if (state.removed) return;
-    featureNoticeVersion = version;
-    syncUpdatePill();
-  }
-  function applyPluginUpdates(items: PluginUpdateBannerItem[]): void {
-    if (state.removed) return;
-    state.pluginUpdates = Array.isArray(items) ? items : [];
-    if (state.pluginUpdates.length === 0 && !state.pluginUpdateBusy) {
-      state.pluginUpdateNote = '';
-      state.pluginUpdateError = '';
-    }
-    syncUpdatePill();
-  }
-  function disposeUpdateSurface(): void {
-    featureNotice.dispose();
-    closeUpdatePopover();
-    state.updatePill?.remove();
-    state.updatePill = null;
-    state.updatePillDigest = '';
-    state.pluginUpdates = [];
-    state.pluginUpdateBusy = false;
-    state.pluginUpdateNote = '';
-    state.pluginUpdateError = '';
-  }
-
   // --- Session picker & official session switching -------------------------
   async function pickSession(exclude: string[] = []): Promise<string> {
     if (state.picker) { state.picker.close(); state.picker.remove(); }
@@ -2023,7 +1630,6 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       syncOfficialSettingsSections(evaluation);
     }
     syncProviderEnhanceBridge(state, options.surface || 'host', options.pluginId);
-    syncUpdatePill();
     if (!gates.rightPanel) {
       // The native shell can disappear for a frame during a route change.
       // Keep the selection until a user action or a native tab supersedes it.
@@ -2348,7 +1954,6 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       state.unsubscribeSchedule?.();
       state.unsubscribeFeatures?.();
       state.unsubscribePlugins?.();
-      disposeUpdateSurface();
       state.channel?.close();
       if (onConfigSaved) window.removeEventListener('ekd:config-saved', onConfigSaved);
       if (onAccountSwitched) window.removeEventListener('ekd:account-switched', onAccountSwitched);
@@ -2411,9 +2016,6 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
     detachSettings,
     applyFeatures,
     refreshFeatures,
-    setFeatureNoticeVersion,
-    applyPluginUpdates,
-    disposeUpdateSurface,
     syncNativeEntries,
     removeEntry,
     ensure,
@@ -2433,7 +2035,6 @@ export function createSlotEngine(deps: SlotEngineDeps): SlotEngine {
       if (listeners.onConfigSaved !== undefined) onConfigSaved = listeners.onConfigSaved;
       if (listeners.onAccountSwitched !== undefined) onAccountSwitched = listeners.onAccountSwitched;
       if (listeners.pluginRefresh !== undefined) pluginRefresh = listeners.pluginRefresh;
-      if (listeners.refreshPluginUpdates !== undefined) refreshPluginUpdates = listeners.refreshPluginUpdates;
     },
     createRemove,
   };

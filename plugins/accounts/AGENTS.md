@@ -39,3 +39,5 @@ node plugins/accounts-src/build/bundle.mjs --check
 - 接力监听 `accounts`、`recovery` 和宿主 `ekd:active-session` 事件，调用 `recovery.get`、`sessions.list` 和 `sessions.continue`。提交续跑必须带预期账号及已知会话回合信息。偏好沿用 `relayPrefs`，两个开关在第一次读取后合并写入。
 - 注册 `kimicode-plus.accounts.openSwitch` 和 `kimicode-plus.accounts.checkRelay`。官方账户使用 `account` 设置槽，原生菜单使用 `account-menu` 槽。菜单沿用宿主类名，旧宿主关闭菜单走兼容的 `Escape` 事件。
 - 头像支持 Kimi 与月之暗面受信域名的 HTTPS 地址及受大小限制的内嵌光栅图。其他头像显示账号首字。
+
+套件根目录的 `测试文件夹/` 可随时整目录删除。正式代码、文档、构建、测试及恢复流程不得依赖其中已有的文件。长期保留的材料必须移出，程序按需自行创建目录。

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 from contextlib import contextmanager
+from time import sleep
 
 SRC = Path(__file__).resolve().parents[1]
 WEB = SRC / 'web'
@@ -46,19 +47,34 @@ def run(*cmd, cwd=SRC):
 
 
 @contextmanager
+def run_directory():
+    folder = tempfile.TemporaryDirectory(dir=WORK, prefix='run-')
+    try:
+        yield Path(folder.name)
+    finally:
+        for attempt in range(7):
+            try:
+                folder.cleanup()
+                break
+            except OSError as exc:
+                if getattr(exc, 'winerror', None) != 32 or attempt == 6:
+                    raise
+                sleep(0.1 * 2 ** attempt)
+
+
+@contextmanager
 def isolated():
     if WORK.resolve() != WORK:
         raise ValueError(f'隔离目录不能重定向: {WORK}')
     WORK.mkdir(exist_ok=True)
     saved = os.environ.copy()
-    with tempfile.TemporaryDirectory(dir=WORK, prefix='run-') as tmp:
+    with run_directory() as root:
         try:
-            if shutil.which('go'):
+            if not (saved.get('GOCACHE') and saved.get('GOMODCACHE')) and shutil.which('go'):
                 caches = subprocess.check_output(
                     ['go', 'env', '-json', 'GOCACHE', 'GOMODCACHE'], cwd=SRC,
                     env={**saved, 'GOTOOLCHAIN': 'local', 'GOWORK': 'off'})
                 os.environ.update(json.loads(caches))
-            root = Path(tmp)
             for key, name in {'HOME':'home', 'USERPROFILE':'home', 'KIMI_CODE_HOME':'kimi',
                               'APPDATA':'app', 'LOCALAPPDATA':'local', 'TMP':'tmp',
                               'TEMP':'tmp', 'TMPDIR':'tmp', 'GOTMPDIR':'tmp'}.items():

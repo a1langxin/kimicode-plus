@@ -9,15 +9,14 @@
 ## 所有权与禁区
 
 - 维护本目录及独立源树 `plugins/worktree-src/`。禁止手改生成的 `frame.js`，构建后运行 `node plugins/worktree-src/build/bundle.mjs --check`。源树、测试与构建脚本放在发行目录外，构建输出为自包含的 `frame.js`。
-- 其他插件、Host UI、`internal/` 与 `cmd/` 交给各自所有者。改版按[五项同步](../AGENTS.md#插件改版的五项同步)交接。
-- [`internal/pluginpackage.IsRuntimeFile`](../../internal/pluginpackage/files.go#L8) 排除 `AGENTS.md` 与 `RELEASE_NOTES.md`。两份文档不进入官方 `ContentDigest` 和 ZIP 文件集合。
+- 其他插件、Host UI、`internal/` 与 `cmd/` 交给各自所有者。改版按[五项同步](../AGENTS.md#插件改版的五项同步)交接，运行时文件、摘要与 ZIP 归档范围见该处第 2 项。
 
 ## 契约与跨层耦合
 
-- 能力为 `ui:entry`、`ui:right-panel`、`workspace:read`、`sessions:read`、`storage`、`commands`。宿主按清单注册 `kimicode-plus.worktree.open` 打开主入口；`frame.js` 无 `ctx.commands` 注册或跨插件调用。[`runtime.ts:362`](../../web/src/plugin-runtime/runtime.ts#L362)
-- 业务动作 `sessions.list`、`workspace.conflicts`、`workspace.worktrees`、`sessions.open`，最后一项经沙箱 SDK 转发。活跃会话、复制与文本文件导出也经宿主 RPC，保持复制及导出的用户动作路径。[`sandbox.ts:1229`](../../web/src/plugin-runtime/sandbox.ts#L1229)
+- [宿主](../../web/src/plugin-runtime/sandbox-module.ts) 按[清单](plugin.json)注册 `kimicode-plus.worktree.open`，`frame.js` 不重复注册或跨插件调用。
+- 查 `sessions.open` 转发、活跃会话及 iframe `srcdoc` 挂载时读 [mountSandboxFrame](../../web/src/plugin-runtime/sandbox.ts)。复制与文本导出保留[用户动作校验](../../web/src/host/plugin-host.ts)。
 - 订阅用于刷新的一组 `session:<id>`，按候选变化增减；面板偏好通过 `../worktree-src/src/state/prefs.js` 读写存储。
-- 宿主按清单入口挂载沙箱，将 `frame.js` 注入 iframe `srcdoc`。保留 `mount(ctx, root)` 与清理函数，所有模块及样式构建期内联。扫描只用受授权的 workspace 桥接，保留核心截断、路径错误和会话归属语义。[`runtime.ts:263`](../../web/src/plugin-runtime/runtime.ts#L263) · [`sandbox.ts:970`](../../web/src/plugin-runtime/sandbox.ts#L970)
+- 保留 `mount(ctx, root)` 与清理函数，所有模块及样式构建期内联。扫描只用授权的 `workspace:read` 桥接，保留[工作树与冲突查询](../../internal/plugins/workspace_read.go)的截断、路径错误和会话归属语义。
 
 ## 代码地图
 
@@ -42,3 +41,5 @@ go test ./plugins -run '^TestOfficialCatalogMatchesCurrentPluginPackages$' -coun
 go test ./internal/plugins -run 'TestStage4(WorkspaceReadWorktreesAndConflicts|SandboxManifestValidation)$' -count=1
 (cd web && npm run test:build && node --test .test-build/web/tests/plugin-worktree-v2.test.js .test-build/web/tests/plugin-sandbox.test.js)
 ```
+
+套件根目录的 `测试文件夹/` 可随时整目录删除。正式代码、文档、构建、测试及恢复流程不得依赖其中已有的文件。长期保留的材料必须移出，程序按需自行创建目录。

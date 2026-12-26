@@ -10,6 +10,8 @@ UPDATE_ENTRIES = {
     'kimipp.image-preview': {'renderer': 'renderer.js'},
     'kimipp.models': {'renderer': 'renderer.js'},
     'kimipp.skills': {'renderer': 'renderer.js'},
+    'kimipp.token-budget-reminder': {'renderer': 'renderer.js'},
+    'kimipp.hooks': {'renderer': 'renderer.js'},
 }
 
 

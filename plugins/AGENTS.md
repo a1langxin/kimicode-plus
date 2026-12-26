@@ -13,7 +13,7 @@
 ### 插件改版的五项同步
 
 1. 核对本插件 `plugin.json` 的版本、`minCoreVersion`、`hostVersions`、入口、能力和贡献点。涉及权限变化时走微内核审查，维持既有安装来源隔离。
-2. 更新本插件 `RELEASE_NOTES.md`。发布工具把根级说明作为签名清单元数据读取，说明和 `AGENTS.md` 均从运行时文件集合排除。
+2. 更新本插件 `RELEASE_NOTES.md`，发布工具用它生成签名清单元数据。核对官方 ZIP 与摘要的文件范围时，查 [IsRuntimeFile](../internal/pluginpackage/files.go) 和[排除用例](../internal/pluginpackage/files_test.go)。
 3. 目录元数据由 `plugins/catalog_entries.go` 按登记顺序读取嵌入的 `plugin.json`，改版只需修改插件清单。用实际运行时文件计算 `plugins/catalog.go` 的 `CurrentOfficialDigests`，在 `plugins/catalog_history.go` 按原版本保留已有安装和上游同版的摘要，当前摘要排在同版本首位。新增包需同步登记并嵌入清单。`TestOfficialCatalogMatchesCurrentPluginPackages` 核对全量目录。
 4. 核对 `web/src/lib/pluginCatalog.ts` 中重叠的分类、名称、入口提示、推荐与显示元数据，改动时交给 Host UI 所有者同步。仅变更包版本时核对前端运行时数据来源即可。
 5. 核对 `embed.go` 与 `scripts/notices.py`。默认包增加、改名或移除运行时文件时调整显式嵌入表；内嵌范围、第三方依赖或许可证变化时核对 notices 收录，保留插件自身 `LICENSE`、`NOTICE` 或 `NOTICE.md`。
@@ -37,4 +37,6 @@ go test ./internal/pluginpackage/... ./plugins/... ./cmd/plugin-release/... -cou
 
 `node plugins/<name>-src/build/bundle.mjs [--check]` 直接构建/校验单个插件；全量入口/字节/补丁回归走 `test_plugin_builds.py`（真实 checkout 中本套件 TMPDIR 位于仓库内，兼作构建器仓库边界守护）。
 
-31 份子目录级 `plugins/*/AGENTS.md`（20 个官方插件目录 + 10 份独立 `*-src` 源树目录 + `example-hello`；`browser-ext` 与 `browser-ext-src` 暂未单列指南）可从[20 个官方插件目录指南](../docs/PLUGIN_AUDIT_BACKLOG.md#20-个官方插件全景)、[Monitor 源树](monitor-src/AGENTS.md)及[示例插件](example-hello/AGENTS.md)进入。各包已审计的问题、模块拆分蓝图、验收与波次见[插件审计积压](../docs/PLUGIN_AUDIT_BACKLOG.md)。官方包的 `AGENTS.md` 仅用于维护交接，纯文档改动须保持摘要和 ZIP 一致，交付归档排除这些指南。
+改插件时，查目标包及对应 `*-src/` 下已有的 `AGENTS.md`，如 [Monitor 源树](monitor-src/AGENTS.md)和[示例插件](example-hello/AGENTS.md)。查历史问题、拆分计划与验收波次时读[插件审计积压](../docs/PLUGIN_AUDIT_BACKLOG.md)。纯文档改动须保持官方包摘要和 ZIP 一致。
+
+套件根目录的 `测试文件夹/` 可随时整目录删除。正式代码、文档、构建、测试及恢复流程不得依赖其中已有的文件。长期保留的材料必须移出，程序按需自行创建目录。

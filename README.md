@@ -1,6 +1,6 @@
 # KimiCode+ 修改版
 
-**[下载 Windows x64 · 0.2.32](https://github.com/a1langxin/kimicode-plus/archive/refs/heads/main.zip)** · [安装与启动](#在-windows-上试用) · [和上游的区别](#和上游的区别) · [配套的 Kimi++ 增强插件](https://github.com/a1langxin/KimiPlus-Plugins#readme)
+**[下载 Windows x64 · 0.2.32+local.1](https://github.com/a1langxin/kimicode-plus/archive/refs/heads/main.zip)** · [安装与启动](#在-windows-上试用) · [和上游的区别](#和上游的区别) · [配套的 Kimi++ 增强插件](https://github.com/a1langxin/KimiPlus-Plugins#readme)
 
 <img src="./assets/readme/hero.svg" width="100%" alt="KimiCode+ 修改版：按模型设置子代理思考强度、智能端口避让与接入恢复、插件本地更新、长会话内存优化">
 

@@ -123,7 +123,7 @@ test("enhanced plugins keep the 增强插件 name, mount into the official plugi
   assert.ok(renderer.includes("settings-plugins"));
   assert.ok(renderer.includes("hasCacheSettingsSlot"), "cache settings tab must be dynamically driven by cache settings-slot plugins");
   assert.ok(renderer.includes("缓存与用量"));
-  assert.ok(renderer.includes(".upd-pill") || renderer.includes("upd-pill"));
+  for (const retired of ["upd-pill", "ekd-upd-", "有插件新版本", "新功能：浏览器扩展"]) assert.equal(renderer.includes(retired), false, retired);
   assert.ok(renderer.includes("officialPluginsTabPending"), "plugins-ekd navigation must survive the official panel transition");
   for (const retired of [
     "settings-cache",

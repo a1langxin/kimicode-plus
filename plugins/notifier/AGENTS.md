@@ -17,3 +17,5 @@ node plugins/notifier-src/build/bundle.mjs --check
 ```
 
 回归运行 `web/tests/plugin-notifier.test.ts`、`web/tests/plugin-notifier-v2.test.ts` 与 `web/tests/settings-hierarchy.test.ts`。共享工作区使用独立的 TypeScript 输出目录，并从 `web/` 运行编译后的测试。
+
+套件根目录的 `测试文件夹/` 可随时整目录删除。正式代码、文档、构建、测试及恢复流程不得依赖其中已有的文件。长期保留的材料必须移出，程序按需自行创建目录。

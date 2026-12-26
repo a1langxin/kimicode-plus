@@ -5,13 +5,13 @@
 - `kimicode-plus.example-hello`，示例插件，`1.0.0`。本地第三方插件模板，用于演示能力申请、侧栏、存储和设置子页。
 - `apiVersion: 1`，`executionMode: inline`（清单缺省），`minCoreVersion` 未声明，`hostVersions: ["1.*"]`。
 - 运行时文件为 `plugin.json`、`renderer.js`、`settings.js`、`LICENSE`。`entry.renderer` 与 `entry.settings` 为两个独立入口。
-- `skippedPluginDir` 显式排除 `example-hello`；`loadDiskPlugins` 跳过该目录。示例不属于官方目录或签名安装通道。[`plugins/catalog.go:488`](../catalog.go#L488) · [`plugins/catalog.go:546`](../catalog.go#L546)
+- 示例不属于官方目录或签名安装通道。核对目录过滤时查 [catalog.go](../catalog.go) 的 `skippedPluginDir` 和 `loadDiskPlugins`。
 
 ## 所有权与禁区
 
 - 维护本目录。若后续需要构建源，放在独立 `plugins/example-hello-src/`，发布目录只放交付文件，每个入口保持自包含。
 - 其他插件、Host UI、`internal/` 与 `cmd/` 交给各自所有者。官方改版跨目录交接见[五项同步](../AGENTS.md#插件改版的五项同步)。示例按本地模板维护。
-- `IsRuntimeFile` 的 `AGENTS.md` 与 `RELEASE_NOTES.md` 排除规则用于官方打包和摘要。本地安装按第三方完整目录计算 `install_digest` 并经能力审查，源目录文件变化可能要求重新预览、覆盖安装和确认授权。[`internal/pluginpackage/files.go:8`](../../internal/pluginpackage/files.go#L8) · [`internal/plugins/install.go:81`](../../internal/plugins/install.go#L81) · [`internal/plugins/official.go:73`](../../internal/plugins/official.go#L73)
+- 本地安装按第三方完整目录计算 `install_digest`，即使只改文档也可能要重新预览、覆盖安装和确认授权。核对时查 [Install](../../internal/plugins/install.go) 与 [localDirectoryDigest](../../internal/plugins/official.go)。
 
 ## 契约与跨层耦合
 
@@ -44,3 +44,5 @@
 go test ./internal/plugins -run 'Test(ExampleHelloRemovedFromBundledKeepsExistingInstallAndRefusesRestore|InstallRejectsUndeclaredGrant)$' -count=1
 (cd web && npm run test:build && node --test .test-build/web/tests/plugin-runtime.test.js)
 ```
+
+套件根目录的 `测试文件夹/` 可随时整目录删除。正式代码、文档、构建、测试及恢复流程不得依赖其中已有的文件。长期保留的材料必须移出，程序按需自行创建目录。

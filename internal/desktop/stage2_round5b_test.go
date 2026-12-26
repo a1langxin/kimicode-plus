@@ -267,8 +267,8 @@ func TestQuarantineDoesNotDeleteConcurrentApplyInstall(t *testing.T) {
 	}
 	archOld, shaOld, digOld := buildTestHostUIArchive(t, newFiles("old"))
 	archNew, shaNew, digNew := buildTestHostUIArchive(t, newFiles("new"))
-	eOld := HostUIEntry{Version: "0.2.33", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.33.zip", ArchiveBytes: int64(len(archOld)), ArchiveSHA256: shaOld, ContentDigest: digOld}
-	eNew := HostUIEntry{Version: "0.2.34", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.34.zip", ArchiveBytes: int64(len(archNew)), ArchiveSHA256: shaNew, ContentDigest: digNew}
+	eOld := HostUIEntry{Version: "0.2.34", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.34.zip", ArchiveBytes: int64(len(archOld)), ArchiveSHA256: shaOld, ContentDigest: digOld}
+	eNew := HostUIEntry{Version: "0.2.35", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.35.zip", ArchiveBytes: int64(len(archNew)), ArchiveSHA256: shaNew, ContentDigest: digNew}
 	mOld := signTestHostUIManifest(t, priv, "test-key", eOld)
 	mNew := signTestHostUIManifest(t, priv, "test-key", eNew)
 	var serveNew atomic.Bool
@@ -355,7 +355,7 @@ func TestResetRestoreWithMissingHostRoot(t *testing.T) {
 		"host/enhancement.css": []byte("body{}"),
 	}
 	archive, sha, digest := buildTestHostUIArchive(t, files)
-	entry := HostUIEntry{Version: "0.2.33", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.33.zip", ArchiveBytes: int64(len(archive)), ArchiveSHA256: sha, ContentDigest: digest}
+	entry := HostUIEntry{Version: "0.2.34", MinCoreVersion: "0.2.14", Archive: "host-ui-0.2.34.zip", ArchiveBytes: int64(len(archive)), ArchiveSHA256: sha, ContentDigest: digest}
 	manifest := signTestHostUIManifest(t, priv, "test-key", entry)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

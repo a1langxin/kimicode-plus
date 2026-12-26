@@ -27,3 +27,5 @@ node plugins/cockpit-src/build/bundle.mjs --check
 - 主窗口注册 `kimicode-plus.cockpit.open`、`kimicode-plus.cockpit.toggleHud`、`kimicode-plus.cockpit.receiveGuardAlerts`，按需调用 `kimicode-plus.guard.alertSnapshot` 与 `kimicode-plus.guard.open`。Guard 快照按会话与任务去重，审批队列中的同一交互只出现一次。
 - 保留 `stallMinutes`、`pollSeconds`、`hudAutoShow` 及 HUD 四个原有存储键。新增 `subagentStallMinutes`。`cockpit.hudGuardAlerts` 读取旧快照结构，新快照使用时间和会话存活过滤并限制为 24 KiB。
 - HUD 保留紧凑模式的 40px、旧核心的 84px、四卡视口、主题同步和 `plugins-ekd` 设置入口。
+
+套件根目录的 `测试文件夹/` 可随时整目录删除。正式代码、文档、构建、测试及恢复流程不得依赖其中已有的文件。长期保留的材料必须移出，程序按需自行创建目录。

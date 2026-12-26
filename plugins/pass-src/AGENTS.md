@@ -16,3 +16,5 @@ node plugins/pass-src/build/bundle.mjs --check
 | `src/entry/renderer.js` | 宿主入口和既有公开导出 |
 
 修改同步规则时同时检查 [发行契约](../pass/AGENTS.md#权限和恢复契约)。源码行为用生成产物的 `plugin-pass-v2.test.ts` 核对，包括去掉本地存储后的跨窗口撤销、读目录边界与审批 RPC 回执。
+
+套件根目录的 `测试文件夹/` 可随时整目录删除。正式代码、文档、构建、测试及恢复流程不得依赖其中已有的文件。长期保留的材料必须移出，程序按需自行创建目录。

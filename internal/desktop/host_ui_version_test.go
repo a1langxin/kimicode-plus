@@ -82,8 +82,9 @@ func TestHostUIEmbeddedVersionSelection(t *testing.T) {
 		{"previous local prerelease", "0.2.32-local.8", "embedded", true},
 		{"same-release prerelease", "0.2.32-rc.1", "embedded", true},
 		{"same official release", "0.2.32", "embedded", true},
-		{"newer prerelease", "0.2.33-rc.1", "hot-update", false},
-		{"newer release", "0.2.33", "hot-update", false},
+		{"embedded baseline", "0.2.33", "embedded", true},
+		{"newer prerelease", "0.2.34-rc.1", "hot-update", false},
+		{"newer release", "0.2.34", "hot-update", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			entry := HostUIEntry{
@@ -247,7 +248,7 @@ func TestHostUIRejectsSymlinkedActiveFile(t *testing.T) {
 	}
 	archive, archiveSHA, digest := buildTestHostUIArchive(t, files)
 	entry := HostUIEntry{
-		Version: "0.2.33", MinCoreVersion: "0.2.22", Archive: "host-ui-0.2.33.zip",
+		Version: "0.2.34", MinCoreVersion: "0.2.22", Archive: "host-ui-0.2.34.zip",
 		ArchiveBytes: int64(len(archive)), ArchiveSHA256: archiveSHA, ContentDigest: digest,
 	}
 	manifest := signTestHostUIManifest(t, priv, "test", entry)
@@ -285,7 +286,7 @@ func TestHostUIStatusUpdateAvailableRespectsEmbeddedVersion(t *testing.T) {
 		"host/enhancement.css": []byte("css"),
 	}
 	archive, archiveSHA, digest := buildTestHostUIArchive(t, files)
-	for _, version := range []string{"0.2.19", webassets.EmbeddedHostUIVersion, "0.2.33"} {
+	for _, version := range []string{"0.2.19", webassets.EmbeddedHostUIVersion, "0.2.34"} {
 		entry := HostUIEntry{
 			Version: version, MinCoreVersion: "0.2.22", Archive: "host-ui-" + version + ".zip",
 			ArchiveBytes: int64(len(archive)), ArchiveSHA256: archiveSHA, ContentDigest: digest,
@@ -303,7 +304,7 @@ func TestHostUIStatusUpdateAvailableRespectsEmbeddedVersion(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := version == "0.2.33"
+		want := version == "0.2.34"
 		if status.UpdateAvailable != want {
 			t.Fatalf("version %s updateAvailable = %v, want %v", version, status.UpdateAvailable, want)
 		}
@@ -322,7 +323,7 @@ func TestHostUIManagerApplyRejectsStaleAndInvalidVersions(t *testing.T) {
 		"host/enhancement.css": []byte("css"),
 	}
 	archive, archiveSHA, digest := buildTestHostUIArchive(t, files)
-	for _, version := range []string{"0.2.19", webassets.EmbeddedHostUIVersion, "0.2.33-rc.1", "invalid"} {
+	for _, version := range []string{"0.2.19", webassets.EmbeddedHostUIVersion, "0.2.33-rc.1", "0.2.34-rc.1", "invalid"} {
 		entry := HostUIEntry{
 			Version: version, MinCoreVersion: "0.2.22", Archive: "host-ui-" + version + ".zip",
 			ArchiveBytes: int64(len(archive)), ArchiveSHA256: archiveSHA, ContentDigest: digest,
@@ -344,7 +345,7 @@ func TestHostUIManagerApplyRejectsStaleAndInvalidVersions(t *testing.T) {
 		})
 		_, err := mgr.Apply(context.Background())
 		srv.Close()
-		if version == "0.2.33-rc.1" {
+		if version == "0.2.34-rc.1" {
 			if err != nil {
 				t.Fatalf("newer prerelease rejected: %v", err)
 			}
@@ -370,7 +371,7 @@ func TestHostUIApplyRollbackAfterReattachFailure(t *testing.T) {
 	}
 	archive, archiveSHA, digest := buildTestHostUIArchive(t, files)
 	entry := HostUIEntry{
-		Version: "0.2.33", MinCoreVersion: "0.2.22", Archive: "host-ui-0.2.33.zip",
+		Version: "0.2.34", MinCoreVersion: "0.2.22", Archive: "host-ui-0.2.34.zip",
 		ArchiveBytes: int64(len(archive)), ArchiveSHA256: archiveSHA, ContentDigest: digest,
 	}
 	manifest := signTestHostUIManifest(t, priv, "test", entry)
@@ -421,7 +422,7 @@ func TestHostUIApplyReportsReattachFailureWhenDataDirVanishes(t *testing.T) {
 	}
 	archive, archiveSHA, digest := buildTestHostUIArchive(t, files)
 	entry := HostUIEntry{
-		Version: "0.2.33", MinCoreVersion: "0.2.22", Archive: "host-ui-0.2.33.zip",
+		Version: "0.2.34", MinCoreVersion: "0.2.22", Archive: "host-ui-0.2.34.zip",
 		ArchiveBytes: int64(len(archive)), ArchiveSHA256: archiveSHA, ContentDigest: digest,
 	}
 	manifest := signTestHostUIManifest(t, priv, "test", entry)

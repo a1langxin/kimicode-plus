@@ -8,13 +8,13 @@ Go Core 仍可独立运行。当前原生路径已在隔离 Kimi Code 1.4.2 / El
 
 ## 同窗页面与宿主入口
 
-官方界面以 Vue #app 为根，使用 data-color-scheme 与字体变量。`internal/desktop/assets/renderer.js` 向插件接口 v2 提供右侧 `pt-body` 面板、工具菜单入口及侧栏锚点。规划插件默认关闭，启用后注册一个“规划”入口，打开时才创建动态标签。内容使用 Shadow DOM 隔离 CSS，并跟随宿主主题。设置只嵌入官方设置对话框，不在侧栏克隆入口。旧多屏会话仍可按附加功能开关挂载到 `.chat-main`，其插件版 A2 已延期。旧内置规划挂载和演示工作台已移除。
+官方界面以 Vue #app 为根，使用 data-color-scheme 与字体变量。`internal/desktop/assets/renderer.js` 向插件接口 v2 提供右侧 `pt-body` 面板、工具菜单入口及侧栏锚点。规划插件按需安装、默认不启用，启用后注册一个“规划”入口，打开时才创建动态标签。内容使用 Shadow DOM 隔离 CSS，并跟随宿主主题。设置只嵌入官方设置对话框，不在侧栏克隆入口。旧多屏会话仍可按附加功能开关挂载到 `.chat-main`，其插件版 A2 已延期。旧内置规划挂载和演示工作台已移除。
 
 入口注入按容器判重：`syncNativeEntries` 遍历每个可见的宿主菜单容器（空面板 `.sit`、`+` 下拉 `.pl`），在该容器内查同动作入口，多于一个则删除多余项，锚点行被重建则重新插入。判断依据是容器内是否已有入口，不使用全局单引用加 `isConnected`，因此官方重渲染任一容器后入口都能恢复且不会重复。
 
 侧栏开合由 `layout.acquireSidebarCollapse()` 引用计数管理：第一次 acquire 时记录当前开合状态，最后一次 release 时按记录恢复；本来就折叠的侧栏不会被展开。规划和同屏各持一份 release，互不影响。
 
-设置按官方层级嵌入官方设置对话框，不默认创建独立 BrowserWindow：多账号入口挂载到官方「账户」页顶部（凭证由系统钥匙串托管，启动后免密自动解锁），权限规则、子代理模型池、子代理时限和单轮步数上限挂载到官方「智能体与会话」页对应官方小节下方（并与官方 `secondary_model` 单选双向同步），会话并排与规划实验开关挂载到官方「实验室」页，模型能力留在官方「模型供应商」页，本地增强插件挂到官方「插件」页新增的 KimiCode+ 分段，缓存策略独立为「缓存与用量」标签页；「KimiCode+」标签页保留状态与诊断、功能归位索引，不注入官方插件市场分区。切换官方标签页或关闭弹层时自动卸载注入节点，官方某页契约探针失效时仅停用该处挂载并将受影响内容临时回落显示在 KimiCode+ 标签页里。侧栏 Monitor 是预装增强插件，挂载点由插件运行时自己的锚点管理，宿主重建时随插件停用一起释放，不留订阅和定时器。
+设置按官方层级嵌入官方设置对话框，不默认创建独立 BrowserWindow：多账号入口挂载到官方「账户」页顶部（凭证由系统钥匙串托管，启动后免密自动解锁），权限规则、子代理模型池、子代理时限和单轮步数上限挂载到官方「智能体与会话」页对应官方小节下方（并与官方 `secondary_model` 单选双向同步），会话并排开关位于官方「插件」页的 KimiCode+ 分段（官方「实验室」页不再注入增强开关；旧规划实验键 `features.planner` 仅保留存储兼容），模型能力留在官方「模型供应商」页，本地增强插件挂到官方「插件」页新增的 KimiCode+ 分段，缓存策略独立为「缓存与用量」标签页；「KimiCode+」标签页保留状态与诊断、功能归位索引，不注入官方插件市场分区。切换官方标签页或关闭弹层时自动卸载注入节点，官方某页契约探针失效时仅停用该处挂载并将受影响内容临时回落显示在 KimiCode+ 标签页里。侧栏 Monitor 是默认内嵌增强插件，挂载点由插件运行时自己的锚点管理，宿主重建时随插件停用一起释放，不留订阅和定时器。
 
 `web/src/host-entry.tsx` 同时保留独立管理页的 mountEnhancement 与原生 mountSurface。宿主对象按挂载实例经 React Context 注入（`HostScopeContext` / `useHost`），不再有模块级单例，卸载任一面板不会清空其他面板的宿主。核心传输与内嵌导航按挂载数引用计数，最后一个面板卸载后才断开。`host.ts` 的 `releaseHost(expected)` 只在连接仍是自己安装的那个时才清除。
 
@@ -37,7 +37,7 @@ Go Core 仍可独立运行。当前原生路径已在隔离 Kimi Code 1.4.2 / El
 5. 钩子借主进程 webContents 向 renderer 注入 UI，并在 `did-finish-load` 后重新挂载；卸载与核心重启时清理入口、视图和连接。
 6. 关闭时清除 deadline 并自宿主内部关闭 inspector，随后最多轮询 15 秒确认端口真的关闭；关不掉时明确报告，而不是留下调试端口。
 
-EKD 由 `internal/desktop/inject.go`、`cdp.go`、`contracts.go`、`inspector_fuse.go` 和内嵌 JS 实现该机制。接入不再依赖官方版本号白名单：只要安全门槛（唯一主进程身份、Electron fuse 允许 inspector、渲染协议 `app://renderer/`）通过即允许附着。`internal/desktop/cdp.go` 的 `SupportedHosts` 目前只把 `1.3.4`/`1.3.5`/`1.3.7` 标为已人工验证；1.4.2 已在 macOS ARM64 与 Windows x64 完成实机接入与 KAP 验收（见 `docs/VALIDATION.md`），但该验证表尚未收录，因此在 1.4.2 上「状态与诊断」仍会显示"该版本未经人工验证，契约检测通过"，而不是已验证。把新版本加入该表属于代码改动，需与对应实机证据一起提交。各界面注入点与官方本地接口（`/config`、`/providers`、`/models`、`/oauth/usage`、`/sessions`）逐项探测，任一项失效仅停用并清理对应功能，其余功能照常运行。
+EKD 由 `internal/desktop/inject.go`、`cdp.go`、`contracts.go`、`inspector_fuse.go` 和内嵌 JS 实现该机制。接入不再依赖官方版本号白名单：只要安全门槛（唯一主进程身份、Electron fuse 允许 inspector、渲染协议 `app://renderer/`）通过即允许附着。`internal/desktop/cdp.go` 的 `SupportedHosts` 现登记 `1.3.4`、`1.3.5`、`1.3.7`、`1.4.2`、`1.4.3`、`1.5.0`、`1.5.1`（均 `Verified: true`，Electron 45.1.0，DOMRevision 1）。该表只用于标记已人工验证；未列出的版本仍可通过安全门槛与运行时契约探针接入，但「状态与诊断」会显示未经人工验证。把新版本加入该表属于代码改动，需与对应实机证据一起提交。各界面注入点与官方本地接口（`/config`、`/providers`、`/models`、`/oauth/usage`、`/sessions`）逐项探测，任一项失效仅停用并清理对应功能，其余功能照常运行。
 
 **不再要求 `--user-data-dir`**。这一条曾把接入限制成"只能接隔离副本"，而从程序坞正常启动的实例没有该参数。现在的规则：
 
@@ -124,7 +124,7 @@ Monitor 位于会话侧栏，默认约 233px 的紧凑布局，详情折叠。�
 | 压缩与保活 | 原生后台调度、真实 KAP 请求、意图/回执、Goal/审批/竞争保护；合成回归通过 | 真实账号上的自动动作验收 |
 | 多会话/Tower | 最多三个 KAP 会话，逐次追加、主窗格跟随与交换去重；独立草稿/模型/模式/权限/附件/停止/审批；本地 Worktree 和布局偏好 | Reviewer 仍只是本地偏好 |
 | KCT/Monitor | Go 指令整理、兼容事件导入；紧凑侧栏、官方额度状态、MIT 界面归属与许可，回执与命中率分开 | 完整真实速度/缓存观测、真实账号额度验证、外部插件市场 |
-| 设置 | 官方原生标签归位：账户页多账号、模型供应商页能力抽屉、智能体与会话页权限与子代理池、实验室页实验开关、插件页 KimiCode+ 分段、独立「缓存与用量」页、「KimiCode+」诊断页与探针回落；原生配置保存后经 GET 读回，缓存保存读回，只读诊断（接入日志尾部与开源许可） | 更多真实账号和平台组合；非 macOS/Windows 平台的钥匙串后端 |
+| 设置 | 官方原生标签归位：账户页多账号、模型供应商页能力抽屉、智能体与会话页权限与子代理池、插件页 KimiCode+ 分段（含会话并排开关）、独立「缓存与用量」页、「KimiCode+」诊断页与探针回落；原生配置保存后经 GET 读回，缓存保存读回，只读诊断（接入日志尾部与开源许可） | 更多真实账号和平台组合；非 macOS/Windows 平台的钥匙串后端 |
 | 更新与插件热更新 | 核心按 CNB 优先、GitHub 兜底读取 `manifest.json` + `SHA256SUMS` 并校验后自替换；官方插件从 `plugins-latest` 通道验 Ed25519 签名后热替换，扩权需二次确认 | 真实线上插件新版热替换的长周期观察 |
 | 发布 | 三平台纯 Go 交叉构建（macOS ARM64、macOS Intel、Windows x64）、macOS ARM64 与 Windows x64 运行 | macOS Intel 原生运行、签名公证、Windows ACL |
 
@@ -158,7 +158,7 @@ Monitor 位于会话侧栏，默认约 233px 的紧凑布局，详情折叠。�
 | `cache.retention` | `usage:read` | 保留综合 `idleBuckets`，新增 `byModel`。分模型仅统计同一会话连续使用同一已知模型的主代理请求，按请求间隔返回 Token 缓存读取比例和样本数 |
 | `cache.receipts` | `usage:read` | 保活回执区分 `sent`、`hit`、`miss` 与 `unknown`，压缩回执区分官方接收与完成 |
 
-`monitor.summary` 已随 Monitor 插件化删除：侧栏组件是预装插件 `plugins/monitor/`，只经 `metrics:read` 读上面的 `cache.*`，核心不再保留这条私有通道。core 不新增常驻缓存指示（D10）。
+`monitor.summary` 已随 Monitor 插件化删除：侧栏组件是默认内嵌插件 `plugins/monitor/`，只经 `metrics:read` 读上面的 `cache.*`，核心不再保留这条私有通道。core 不新增常驻缓存指示（D10）。
 
 ### 缓存策略
 

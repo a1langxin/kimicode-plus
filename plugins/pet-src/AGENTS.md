@@ -17,3 +17,5 @@ node plugins/pet-src/build/bundle.mjs --check
 | `artwork/` | 从发行目录迁出归档的 7 份历史 SVG 原稿（运行时实际使用内嵌 WebP，不随发行包打包） |
 
 验证使用 `web/tests/plugin-pet-v2.test.ts` 与既有 `web/tests/plugin-pet-relay-cockpit.test.ts` 核对生成产物；`plugins/pet/plugin.json` 热更须保持 `minCoreVersion: "0.2.15"` 与能力集合不变。
+
+套件根目录的 `测试文件夹/` 可随时整目录删除。正式代码、文档、构建、测试及恢复流程不得依赖其中已有的文件。长期保留的材料必须移出，程序按需自行创建目录。

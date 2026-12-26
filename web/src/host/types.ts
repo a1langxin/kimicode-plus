@@ -358,20 +358,6 @@ export interface OfficialSectionEntry {
   handle: SurfaceHandle;
 }
 
-export interface PluginUpdateBannerItem {
-  id: string;
-  name: string;
-  currentVersion: string;
-  latestVersion: string;
-  canApply: boolean;
-  canBatch: boolean;
-  cannotApplyReason?: string;
-  requiresCoreUpdate: boolean;
-  needsConsent: boolean;
-  addedCapabilities: string[];
-  addedPrivileged: string[];
-}
-
 export interface OfficialPanelContract {
   showPanel?(): void;
   hidePanel?(): void;
@@ -412,15 +398,6 @@ export interface RendererState {
   settingsRelease: (() => void) | null;
   settingsObserver: (() => void) | null;
   settingsScrollTimer?: ReturnType<typeof setTimeout> | null;
-  pluginUpdates: PluginUpdateBannerItem[];
-  pluginUpdateBusy: boolean;
-  pluginUpdateNote: string;
-  pluginUpdateError: string;
-  updatePill: HTMLButtonElement | null;
-  updatePopover: HTMLDivElement | null;
-  updateOutside: ((event: Event) => void) | null;
-  updateKeydown: ((event: KeyboardEvent) => void) | null;
-  updatePillDigest: string;
   officialSections: Map<string, OfficialSectionEntry>;
   officialAuthRefresh: Promise<void> | null;
   officialPluginsTabActive: boolean;

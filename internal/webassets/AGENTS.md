@@ -4,7 +4,7 @@
 
 ## 内嵌 Host UI 版本
 
-- 四文件内嵌 Host UI 的版本以 [package.go](package.go) 的 `EmbeddedHostUIVersion` 为准，独立于 `server.Version`。`0.2.32` 修复 Windows renderer-only 的主题同步和通知聚焦，核心检查更新入口收敛至设置，保留插件更新入口。同版热更包让位于本地内嵌载荷；Host UI 版本语法拒绝 `+` 构建元数据。
+- 四文件内嵌 Host UI 的版本以 [package.go](package.go) 的 `EmbeddedHostUIVersion` 为准，独立于 `server.Version`。`0.2.33` 移除顶栏全部更新与新功能胶囊及前端顶栏更新拉取，核心与插件更新均在设置页手动触发。同版热更包让位于本地内嵌载荷；Host UI 版本语法拒绝 `+` 构建元数据。
 - 内嵌文件为 `internal/desktop/assets/renderer.js`、`internal/desktop/assets/provider_enhance.js`，以及由 `web/dist-host` 复制到 `dist/host/` 的 `enhancement.js`、`enhancement.css`。
 - 任一内嵌文件变化时同步递增该常量，并在发布核对中确认 `hostUi.version` 高于常量、`hostUi.minCoreVersion` 不低于 `MinHostUICoreVersion`（Host UI 依赖共享 DOM/sidebar 宿主总线）才允许外部热更；`release-plugins.yml` 通过 `EKD_HOST_UI_VERSION`/`EKD_HOST_UI_MIN_CORE` 分别运行 `TestHostUIReleaseVersionGate` 与 `TestHostUIReleaseMinCoreGate` 执行这两个门禁。不得用核心版本代替 UI 版本。
 
@@ -18,3 +18,5 @@
 ```sh
 go test ./internal/webassets ./internal/plugins ./internal/desktop -count=1
 ```
+
+套件根目录的 `测试文件夹/` 可随时整目录删除。正式代码、文档、构建、测试及恢复流程不得依赖其中已有的文件。长期保留的材料必须移出，程序按需自行创建目录。

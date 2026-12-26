@@ -42,13 +42,12 @@ export function installRendererInHarness(opts: {
   safeModeProvider?: () => boolean;
   pluginModules?: Record<string, { activate(ctx: PluginContext): unknown }>;
   updateStatusProvider?: () => Record<string, unknown>;
-  pluginUpdatesProvider?: () => Record<string, Record<string, unknown>>;
-  onPluginUpdate?: (id: string, request: import("../../src/api.js").PluginUpdateRequest) => void | Promise<void>;
 }) {
   const rendererSource = readFileSync(RENDERER_PATH, "utf8");
   const tmpDir = mkdtempSync(join(tmpdir(), "ekd-zero-plugin-"));
   const testKey = `__ekdZeroTest_${Date.now()}_${Math.random().toString(36).slice(2)}`;
   const recordedActions: string[] = [];
+  const coreFetchRequests: Array<{ method: string; path: string }> = [];
   const mountedSurfaces: string[] = [];
   const eventSubscribers = new Map<string, Set<(event: unknown) => void>>();
   const localStorageMap = new Map<string, string>();
@@ -202,17 +201,12 @@ export function installRendererInHarness(opts: {
       } else if (req.action === "core.fetch") {
         const reqPath = req.payload?.path ?? "";
         const reqMethod = (req.payload?.method ?? "GET").toUpperCase();
+        coreFetchRequests.push({ method: reqMethod, path: reqPath });
         let payload: unknown = {};
         if (reqPath.endsWith("/plugins")) {
           payload = { items: opts.pluginsProvider(), safeMode: Boolean(opts.safeModeProvider?.()) };
         } else if (reqPath.endsWith("/plugins/updates")) {
-          payload = { items: opts.pluginUpdatesProvider?.() ?? {} };
-        } else if (reqMethod === "POST" && /\/plugins\/([^/]+)\/update$/.test(reqPath)) {
-          const idMatch = /\/plugins\/([^/]+)\/update$/.exec(reqPath);
-          const pluginId = idMatch?.[1] ? decodeURIComponent(idMatch[1]) : "";
-          const request = JSON.parse(Buffer.from(req.payload?.bodyBase64 ?? "", "base64").toString());
-          await opts.onPluginUpdate?.(pluginId, request);
-          payload = { ok: true, id: pluginId };
+          payload = { items: {} };
         } else {
           const idMatch = /\/plugins\/([^/]+)\/asset/.exec(reqPath);
           const pluginId = idMatch?.[1] ? decodeURIComponent(idMatch[1]) : "";
@@ -268,6 +262,7 @@ export function installRendererInHarness(opts: {
   return {
     windowObj,
     recordedActions,
+    coreFetchRequests,
     mountedSurfaces,
     providerEnhanceLog,
     FakeCustomEvent,

@@ -19,3 +19,5 @@ node plugins/pass-src/build/bundle.mjs --check
 - 项目脚本、测试和构建在聊天中逐次确认。Git 自动放行使用逐子命令审批表。审计和表单偏好分别使用 `pass.auditLog` 和 `pass.formPrefs`。
 
 独立验证入口为 `web/tests/plugin-pass-v2.test.ts`、`web/tests/plugin-pass-windows.test.ts` 和 `web/tests/plugin-pass.test.ts`。并行改版用 `work/` 下独立 TypeScript 输出目录。旧用例的 Go 测试免确认及 CAS 冲突后强写断言应由共享测试维护者与新版策略对齐。
+
+套件根目录的 `测试文件夹/` 可随时整目录删除。正式代码、文档、构建、测试及恢复流程不得依赖其中已有的文件。长期保留的材料必须移出，程序按需自行创建目录。

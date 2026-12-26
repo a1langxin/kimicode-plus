@@ -32,7 +32,7 @@ const (
 // EmbeddedHostUIVersion is the version of the four Host UI files compiled into
 // the core. It is independent of the core release version: a core release may
 // ship unchanged UI assets. Update it whenever those embedded files change.
-const EmbeddedHostUIVersion = "0.2.32"
+const EmbeddedHostUIVersion = "0.2.33"
 
 func HostUIFiles() []string {
 	return []string{"renderer.js", "provider_enhance.js", "host/enhancement.js", "host/enhancement.css"}

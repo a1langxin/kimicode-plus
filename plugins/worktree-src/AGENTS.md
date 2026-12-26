@@ -29,3 +29,5 @@
 node plugins/worktree-src/build/bundle.mjs --check
 (cd web && npm run test:build && node --test .test-build/web/tests/plugin-worktree-v2.test.js .test-build/web/tests/plugin-sandbox.test.js)
 ```
+
+套件根目录的 `测试文件夹/` 可随时整目录删除。正式代码、文档、构建、测试及恢复流程不得依赖其中已有的文件。长期保留的材料必须移出，程序按需自行创建目录。

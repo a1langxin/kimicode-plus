@@ -40,3 +40,5 @@ py -3 scripts/test_sync_monitor_upstream.py
 ```
 
 从 `web/` 执行 `npm run test:build`。运行 `monitor-{plugin,bundle,lazy-audit,history}.test.js`、`plugin-monitor-v2.test.js` 和 `plugin-runtime-lifecycle-audit.test.js`（在 `.test-build/web/tests/`）。跨日回归 `monitor-history` 分别使用 `TZ=UTC` 与 `TZ=Asia/Shanghai`，旧的 `monitor-plugin` 时间夹具使用 UTC。
+
+套件根目录的 `测试文件夹/` 可随时整目录删除。正式代码、文档、构建、测试及恢复流程不得依赖其中已有的文件。长期保留的材料必须移出，程序按需自行创建目录。

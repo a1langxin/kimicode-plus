@@ -20,3 +20,5 @@ go test ./internal/pluginpackage/... ./plugins/... ./cmd/plugin-release/... -cou
 ```
 
 启动真实二进制时，沿用根级 `work/` 下独立的 `--data-dir`、`--host-profile` 和 `--kimi-home`。日常实例附着须遵循 `--allow-daily-instance` 的同意边界。
+
+套件根目录的 `测试文件夹/` 可随时整目录删除。正式代码、文档、构建、测试及恢复流程不得依赖其中已有的文件。长期保留的材料必须移出，程序按需自行创建目录。

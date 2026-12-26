@@ -16,3 +16,5 @@ node plugins/scheduler-src/build/bundle.mjs --check
 | `src/entry/renderer.js` | 宿主入口和既有公开导出 |
 
 修改日期和时间规则时对照 [核心 `NextRun`](../../internal/scheduler/schedule.go#L125)。交付使用 `plugin-scheduler-v2.test.ts` 和 `scheduler-plugin.test.ts` 核对生成产物。
+
+套件根目录的 `测试文件夹/` 可随时整目录删除。正式代码、文档、构建、测试及恢复流程不得依赖其中已有的文件。长期保留的材料必须移出，程序按需自行创建目录。

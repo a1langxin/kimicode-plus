@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -42,6 +42,20 @@ import { FakeDocument, FakeElement } from "./helpers/fake-dom.js";
 
 const RENDERER_PATH = "../internal/desktop/assets/renderer.js";
 const PROVIDER_ENHANCE_PATH = "../internal/desktop/assets/provider_enhance.js";
+
+test("retired topbar update modules and titlebar plugin-update fetches stay absent", () => {
+  for (const name of ["feature-notice", "update-popover", "update-titlebar"]) {
+    assert.equal(existsSync(`src/host/${name}.ts`), false, `${name}.ts must stay deleted`);
+  }
+  const slotEngine = readFileSync("src/host/slot-engine.ts", "utf8");
+  const hostIndex = readFileSync("src/host/index.ts", "utf8");
+  for (const token of ["syncUpdatePill", "applyPluginUpdates", "setFeatureNoticeVersion", "disposeUpdateSurface", "/plugins/updates"]) {
+    assert.equal(slotEngine.includes(token), false, `slot-engine.ts must not reference ${token}`);
+  }
+  for (const token of ["refreshPluginUpdates", "/plugins/updates", "applyPluginUpdates", "setFeatureNoticeVersion"]) {
+    assert.equal(hostIndex.includes(token), false, `host/index.ts must not reference ${token}`);
+  }
+});
 
 test("built renderer.js satisfies the single-function expression contract with zero top-level ESM", () => {
   const rendererSource = readFileSync(RENDERER_PATH, "utf8");
@@ -1003,55 +1017,27 @@ test("Stage 3 re-review Medium #5 e2e: renderer.js wires account-menu dynamic sl
   }
 });
 
-test("topbar update pill keeps installed plugin updates, dismiss-by-batch and consent independent of core updates", async () => {
+test("topbar never renders core, plugin or feature-notice update pills and never fetches plugin updates for the titlebar", async () => {
   const dom = buildOfficialHostDOM();
-  const origCreate = dom.doc.createElement.bind(dom.doc);
-  dom.doc.createElement = (tag: string) => {
-    const el = origCreate(tag) as FakeElement & { getBoundingClientRect?: () => Record<string, number> };
-    el.getBoundingClientRect = () => ({ left: 960, right: 1120, top: 8, bottom: 36, width: 160, height: 28 });
-    Object.defineProperty(el, "childElementCount", { get: () => el.children.length, configurable: true });
-    return el;
-  };
   const chatHeader = dom.doc.createElement("header");
   chatHeader.className = "chat-header";
+  const chSpacer = dom.doc.createElement("div");
+  chSpacer.className = "ch-spacer";
   const chTail = dom.doc.createElement("div");
   chTail.className = "ch-tail";
-  chatHeader.append(chTail);
+  chatHeader.append(chSpacer, chTail);
+  const sideTail = dom.doc.querySelector(".ch-tail");
   dom.doc.body.append(chatHeader);
 
-  let coreUpdateStatus: Record<string, unknown> = {
-    state: "idle",
-    currentVersion: "0.2.26",
-    updateAvailable: false,
-    canApply: false,
+  const coreUpdateStatus: Record<string, unknown> = {
+    state: "available",
+    currentVersion: "0.2.32+local.1",
+    latestVersion: "0.2.33",
+    updateAvailable: true,
+    canApply: true,
+    releaseNotes: "上游新版本",
   };
-  let installedPlugins = [
-    {
-      id: "kimicode-plus.cache-guard",
-      name: "缓存保活",
-      version: "1.0.4",
-      updatedAt: "2026-12-03T08:00:00Z",
-      enabled: true,
-      state: "ENABLED",
-      apiVersion: 2,
-      capabilities: ["ui:entry", "ui:right-panel"],
-      token: "tok-cg",
-      entry: { renderer: "renderer.js" },
-    },
-    {
-      id: "kimicode-plus.accounts",
-      name: "多账号切换",
-      version: "1.1.3",
-      updatedAt: "2026-12-03T08:00:00Z",
-      enabled: true,
-      state: "ENABLED",
-      apiVersion: 2,
-      capabilities: ["ui:settings-slot"],
-      token: "tok-acc",
-      entry: { renderer: "renderer.js" },
-    },
-  ];
-  let pluginUpdates: Record<string, Record<string, unknown>> = {
+  const pluginUpdates = {
     "kimicode-plus.cache-guard": {
       id: "kimicode-plus.cache-guard",
       name: "缓存保活",
@@ -1064,223 +1050,155 @@ test("topbar update pill keeps installed plugin updates, dismiss-by-batch and co
       needsConsent: true,
       addedCapabilities: ["ui:right-panel"],
     },
-    // Uninstalled plugin in catalog updates MUST NOT trigger topbar alerts
-    "kimicode-plus.uninstalled-extra": {
-      id: "kimicode-plus.uninstalled-extra",
-      name: "未安装插件",
-      currentVersion: "",
+    "kimicode-plus.accounts": {
+      id: "kimicode-plus.accounts",
+      name: "多账号切换",
+      currentVersion: "1.1.3",
       latestVersion: "2.0.0",
-      updateAvailable: false,
-      installAvailable: true,
-      installed: false,
-      canApply: true,
+      updateAvailable: true,
+      installed: true,
+      canApply: false,
+      requiresCoreUpdate: true,
+      minCoreVersion: "0.2.40",
     },
   };
-  const updatedPluginIds: string[] = [];
+  const updatablePlugins = [
+    {
+      id: "kimicode-plus.cache-guard",
+      version: "1.0.4",
+      updatedAt: "2026-12-03T08:00:00Z",
+      enabled: true,
+      state: "ENABLED",
+      apiVersion: 2,
+      capabilities: ["ui:entry"],
+      token: "tok-cg",
+      entry: { renderer: "renderer.js" },
+    },
+  ];
 
   const harness = installRendererInHarness({
     dom,
-    pluginsProvider: () => installedPlugins,
+    pluginsProvider: () => updatablePlugins,
     updateStatusProvider: () => coreUpdateStatus,
-    pluginUpdatesProvider: () => pluginUpdates,
-    onPluginUpdate(id, request) {
-      assert.deepEqual(request, {
-        installedOnly: true,
-        expectedVersion: pluginUpdates[id]?.latestVersion,
-        confirmCapabilities: true,
-        confirmPrivileged: id === "kimicode-plus.accounts",
-      });
-      updatedPluginIds.push(id);
-      delete pluginUpdates[id];
-      installedPlugins = installedPlugins.map(item =>
-        item.id === id ? { ...item, version: "1.0.5" } : item,
-      );
-    },
   });
 
-  const deepText = (node: FakeElement | null | undefined): string =>
-    node ? [node.textContent, ...node.children.map(child => deepText(child))].filter(Boolean).join(" ") : "";
+  const assertNoPill = (label: string) => {
+    assert.equal(dom.doc.body.querySelector('[data-ekd-update-pill]'), null, `${label}: update pill present`);
+    assert.equal(dom.doc.body.querySelector('[data-ekd-update-popover]'), null, `${label}: update popover present`);
+    assert.equal(dom.doc.body.querySelector(".upd-pill"), null, `${label}: .upd-pill present`);
+  };
+  const assertNoPillSurfaceText = () => {
+    assert.equal(chatHeader.textContent.includes("有插件新版本"), false);
+    assert.equal(chatHeader.textContent.includes("新功能：浏览器扩展"), false);
+  };
 
   try {
     const installed = await harness.install();
     assert.equal(installed.status, "installed");
     await new Promise(resolve => setTimeout(resolve, 50));
+    assertNoPill("after initial install");
+  const legacyPill = dom.doc.createElement("button");
+  legacyPill.className = "upd-pill";
+  legacyPill.setAttribute("data-ekd-update-pill", "true");
+  chatHeader.append(legacyPill);
+  const legacyPopover = dom.doc.createElement("div");
+  legacyPopover.setAttribute("data-ekd-update-popover", "true");
+  dom.doc.body.append(legacyPopover);
 
-    // 1) Only 1 installed plugin has an update; uninstalled plugin is ignored.
-    const pill = chTail.querySelector('[data-ekd-update-pill="true"]') as FakeElement | null;
-    assert.ok(pill, "installed updatable plugin must show topbar update pill");
-    assert.ok(deepText(pill).includes("1 个插件可更新"), `unexpected pill label: ${deepText(pill)}`);
-
-    // Click pill to open popover and verify only installed plugin is listed.
-    pill.click();
-    const pop = dom.doc.body.querySelector('[data-ekd-update-popover="true"]') as FakeElement | null;
-    assert.ok(pop, "clicking pill must open update popover");
-    assert.ok(deepText(pop).includes("缓存保活"));
-    assert.ok(deepText(pop).includes("v1.0.4 → v1.0.5"));
-    assert.equal(deepText(pop).includes("未安装插件"), false, "uninstalled plugin must not appear in update popover");
-    assert.match(deepText(pop), /新增权限：ui:right-panel/);
-    assert.match(deepText(pop), /即同意授予以上新增权限/);
-
-    // 2) Dismiss current batch -> pill hides, then a newer version re-surfaces it.
-    const dismissBtn = Array.from(pop.querySelectorAll("button")).find(b => deepText(b).trim() === "忽略本次更新");
-    assert.ok(dismissBtn, "popover must render 忽略本次更新 button");
-    dismissBtn.click();
-    assert.equal(chTail.querySelector('[data-ekd-update-pill="true"]'), null, "dismissed batch must hide pill");
-
-    pluginUpdates["kimicode-plus.accounts"] = {
-      id: "kimicode-plus.accounts",
-      name: "多账号切换",
-      currentVersion: "1.1.3",
-      latestVersion: "1.1.4",
-      updateAvailable: true,
-      installed: true,
-      canApply: true,
-      requiresCoreUpdate: false,
-      needsConsent: true,
-      addedCapabilities: ["process:spawn"],
-      addedPrivileged: ["process:spawn"],
-    };
-    harness.emitEvent("plugins", { type: "plugins.updates_checked" });
+    await harness.install();
     await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(legacyPill.isConnected, false, "re-injected renderer must remove legacy pill DOM from previous session");
+    assert.equal(legacyPopover.isConnected, false, "re-injected renderer must remove legacy popover DOM");
+    assertNoPill("after hot reload with legacy DOM");
 
-    const pill2 = chTail.querySelector('[data-ekd-update-pill="true"]') as FakeElement | null;
-    assert.ok(pill2, "new plugin update batch must re-surface pill after prior dismiss");
-    assert.ok(deepText(pill2).includes("2 个插件可更新"), `expected 2 plugins updatable, got ${deepText(pill2)}`);
+    const stalePill = dom.doc.createElement("button");
+    stalePill.setAttribute("data-ekd-update-pill", "true");
+    chTail.append(stalePill);
+    const stalePopover = dom.doc.createElement("div");
+    stalePopover.setAttribute("data-ekd-update-popover", "true");
+    dom.doc.body.append(stalePopover);
 
-    coreUpdateStatus = {
-      state: "available", currentVersion: "0.2.26", latestVersion: "0.2.27", updateAvailable: true, canApply: true,
-    };
-    harness.emitEvent("update", coreUpdateStatus);
-    pill2.click();
-    const pop2 = dom.doc.body.querySelector('[data-ekd-update-popover="true"]') as FakeElement | null;
-    assert.ok(pop2);
-    assert.doesNotMatch(deepText(pop2), /下载并更新|忽略此版本|发现新版本/);
-    assert.match(deepText(pop2), /忽略本次更新/);
-    assert.match(deepText(pop2), /新增高权限：process:spawn/);
-    const batchBtn = Array.from(pop2.querySelectorAll("button")).find(b => deepText(b).trim() === "一键全部更新") as (FakeElement & { disabled: boolean }) | undefined;
-    assert.ok(batchBtn?.disabled);
-    batchBtn.click();
-    assert.deepEqual(updatedPluginIds, []);
-    const consent = pop2.querySelector("input") as (FakeElement & { checked: boolean }) | null;
-    assert.ok(consent);
-    consent.checked = true;
-    consent.dispatchEvent({ type: "change", target: consent, preventDefault() {}, stopPropagation() {} });
-    assert.equal(batchBtn.disabled, false);
-    batchBtn.click();
-    await new Promise(resolve => setTimeout(resolve, 60));
-    assert.deepEqual(updatedPluginIds, ["kimicode-plus.cache-guard", "kimicode-plus.accounts"]);
-    assert.equal(chTail.querySelector('[data-ekd-update-pill="true"]'), null, "a core update alone must never render a titlebar pill");
-    assert.equal(dom.doc.body.querySelector('[data-ekd-update-popover="true"]'), null);
-
-    pluginUpdates = {
-      "kimicode-plus.cache-guard": {
-        id: "kimicode-plus.cache-guard",
-        name: "缓存保活",
-        currentVersion: "1.0.5",
-        latestVersion: "1.0.6",
-        updateAvailable: true,
-        installed: true,
-        canApply: false,
-        hostCompatible: true,
-        minCoreVersion: "0.2.27",
-        requiresCoreUpdate: true,
-        cannotApplyReason: "Needs a higher version",
-      },
-    };
-    harness.emitEvent("update", coreUpdateStatus);
-    harness.emitEvent("plugins", { type: "plugins.updates_checked" });
+    await harness.install();
     await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(stalePill.isConnected, false, "cleanup pass must remove legacy pill inserted before reload");
+    assert.equal(stalePopover.isConnected, false, "cleanup pass must remove legacy popover inserted before reload");
+    assertNoPill("after hot reload");
 
-    const pill3 = chTail.querySelector('[data-ekd-update-pill="true"]') as FakeElement | null;
-    assert.ok(pill3, "installed plugin with an unmet minimum core version still shows its update");
-    assert.match(deepText(pill3), /有插件新版本/);
-    pill3.click();
-    const pop3 = dom.doc.body.querySelector('[data-ekd-update-popover="true"]') as FakeElement | null;
-    assert.ok(pop3);
-    assert.match(deepText(pop3), /发现 1 个已安装插件更新.*需先升核心/);
-    assert.doesNotMatch(deepText(pop3), /一键全部更新|下载并更新|忽略此版本/);
+    const assertNeverMounts = async (step: string) => {
+      await new Promise(resolve => setTimeout(resolve, 30));
+      assertNoPill(step);
+      assertNoPillSurfaceText();
+      const updatesGet = harness.coreFetchRequests.filter(r => r.method === "GET" && r.path.includes("/plugins/updates"));
+      assert.deepEqual(updatesGet, [], `${step}: renderer must not GET /plugins/updates for topbar`);
+    };
+
+    harness.emitEvent("plugins", { type: "plugins.updates_checked", items: pluginUpdates });
+    await assertNeverMounts("plugins.updates_checked");
+
+    harness.emitEvent("plugins", { type: "plugins.installed", id: "kimicode-plus.cache-guard" });
+    await assertNeverMounts("plugins event");
+
+    harness.emitEvent("update", coreUpdateStatus);
+    harness.emitEvent("features", { multiSession: false });
+    (dom.doc as unknown as { visibilityState: string }).visibilityState = "visible";
+    (harness.windowObj.dispatchEvent as (e: unknown) => void)({ type: "focus" });
+    dom.doc.dispatchEvent({ type: "visibilitychange", preventDefault() {}, stopPropagation() {} });
+    harness.triggerMutation();
+    await assertNeverMounts("update/focus/visibility/mutation events");
+
+    chatHeader.remove();
+    harness.triggerMutation();
+    await assertNeverMounts("chat-header detached");
+
+    dom.doc.body.append(chatHeader);
+    harness.triggerMutation();
+    await new Promise(resolve => setTimeout(resolve, 160));
+    await assertNeverMounts("chat-header reattached");
+    assert.equal(chSpacer.nextElementSibling, chTail, "header tail order stays native without injected pill");
+    if (sideTail) assert.equal(sideTail.querySelector("[data-ekd-update-pill]"), null);
   } finally {
     await harness.cleanup();
   }
 });
 
-test("update pill mounts after .ch-spacer inside Kimi Code 1.7.0 chat-header and falls back cleanly when chat-header unmounts", async () => {
+test("topbar never mounts feature notice for browser extension spotlight on core >=0.2.30", async () => {
   const dom = buildOfficialHostDOM();
-  const origCreate = dom.doc.createElement.bind(dom.doc);
-  dom.doc.createElement = (tag: string) => {
-    const el = origCreate(tag) as FakeElement & { getBoundingClientRect?: () => Record<string, number> };
-    el.getBoundingClientRect = () => ({ left: 820, right: 920, top: 12, bottom: 36, width: 100, height: 24 });
-    Object.defineProperty(el, "childElementCount", { get: () => el.children.length, configurable: true });
-    return el;
-  };
-
-  // Sidebar header with .ch > .ch-tail (Kimi Code 1.7.0 macOS)
-  const side = dom.doc.createElement("aside");
-  side.className = "side macos-desktop history-nav";
-  const sideCh = dom.doc.createElement("div");
-  sideCh.className = "ch";
-  const sideTail = dom.doc.createElement("div");
-  sideTail.className = "ch-tail";
-  sideCh.append(sideTail);
-  side.append(sideCh);
-
-  // Main chat header without .ch-tail (Kimi Code 1.7.0)
   const chatHeader = dom.doc.createElement("header");
   chatHeader.className = "chat-header macos-desktop";
-  const chId = dom.doc.createElement("div");
-  chId.className = "ch-id";
-  const chMore = dom.doc.createElement("button");
-  chMore.className = "ch-act-more";
   const chSpacer = dom.doc.createElement("div");
   chSpacer.className = "ch-spacer";
-  const chSessionInfo = dom.doc.createElement("button");
-  chSessionInfo.className = "ch-session-info";
-  const chToggles = dom.doc.createElement("div");
-  chToggles.className = "ch-toggles";
-  chatHeader.append(chId, chMore, chSpacer, chSessionInfo, chToggles);
-  dom.doc.body.append(side, chatHeader);
+  const chTail = dom.doc.createElement("div");
+  chTail.className = "ch-tail";
+  chatHeader.append(chSpacer, chTail);
+  dom.doc.body.append(chatHeader);
 
   const harness = installRendererInHarness({
     dom,
     pluginsProvider: () => [],
     updateStatusProvider: () => ({
       state: "available",
-      currentVersion: "0.2.30",
-      latestVersion: "0.2.32",
+      currentVersion: "0.2.32+local.1",
+      latestVersion: "0.2.33",
       updateAvailable: true,
       canApply: true,
     }),
   });
 
+
   try {
     await harness.install();
     await new Promise(resolve => setTimeout(resolve, 40));
-
-    const pillInHeader = chatHeader.querySelector('[data-ekd-update-pill="true"]');
-    assert.ok(pillInHeader, "update pill must mount inside header.chat-header");
-    assert.equal(sideTail.querySelector('[data-ekd-update-pill="true"]'), null, "sidebar .ch-tail must not capture the pill when chat-header is visible");
-    assert.equal(chSpacer.nextElementSibling, pillInHeader, "pill must be inserted right after .ch-spacer");
-    assert.equal(pillInHeader.nextElementSibling, chSessionInfo, "pill must appear before .ch-session-info");
-
-    const titlebar = dom.doc.createElement("div");
-    titlebar.className = "custom-titlebar";
-    const safe = dom.doc.createElement("div");
-    safe.className = "custom-titlebar-safe";
-    titlebar.append(safe);
-    chatHeader.remove();
-    dom.doc.body.append(titlebar);
+    (harness.windowObj.dispatchEvent as (e: unknown) => void)(new harness.FakeCustomEvent("ekd:feature-notice-seen"));
+    dom.doc.dispatchEvent({ type: "visibilitychange", preventDefault() {}, stopPropagation() {} });
+    (harness.windowObj.dispatchEvent as (e: unknown) => void)({ type: "focus" });
     harness.triggerMutation();
-    await new Promise(resolve => setTimeout(resolve, 180));
-    assert.equal(safe.querySelector('[data-ekd-update-pill="true"]'), pillInHeader);
-    titlebar.remove();
-    harness.triggerMutation();
-    await new Promise(resolve => setTimeout(resolve, 180));
-    assert.equal(sideTail.querySelector('[data-ekd-update-pill="true"]'), pillInHeader);
-    dom.doc.body.append(chatHeader);
-    harness.triggerMutation();
-    await new Promise(resolve => setTimeout(resolve, 180));
-    assert.equal(chSpacer.nextElementSibling, pillInHeader);
-    assert.equal(dom.doc.body.querySelectorAll('[data-ekd-update-pill="true"]').length, 1);
+    await new Promise(resolve => setTimeout(resolve, 160));
+    assert.equal(dom.doc.body.querySelector("[data-ekd-update-pill]"), null);
+    assert.equal(dom.doc.body.querySelector("[data-ekd-update-popover]"), null);
+    assert.equal(dom.doc.body.querySelector(".upd-pill"), null);
+    assert.equal(chSpacer.nextElementSibling, chTail);
+    const updatesGet = harness.coreFetchRequests.filter(r => r.method === "GET" && r.path.includes("/plugins/updates"));
+    assert.deepEqual(updatesGet, []);
   } finally {
     await harness.cleanup();
   }

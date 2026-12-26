@@ -18,3 +18,5 @@ node plugins/scheduler-src/build/bundle.mjs --check
 - 保存和试运行核对当前目录对应的 Git 结果。结果未知时必须确认风险。卡片操作按任务 ID 共享，任务刷新保持表单、删除确认及运行状态。
 
 独立验证入口为 `web/tests/plugin-scheduler-v2.test.ts` 和 `web/tests/scheduler-plugin.test.ts`。并行改版用 `work/` 下独立 TypeScript 输出目录。
+
+套件根目录的 `测试文件夹/` 可随时整目录删除。正式代码、文档、构建、测试及恢复流程不得依赖其中已有的文件。长期保留的材料必须移出，程序按需自行创建目录。

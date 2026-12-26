@@ -8,8 +8,8 @@ KimiCode+ 支持本地受信增强插件。插件是运行在宿主渲染进程�
 
 - 安装方式：支持从**本地文件夹或 `.zip` 包**安装（设置页可直接唤起系统目录/文件选择器，或粘贴路径）。不提供第三方在线插件市场。
 - 运行环境：不做不可信沙箱。插件运行在宿主渲染进程中，与 KimiCode+ 共享同一运行环境，**可以读取当前界面内容**，没有独立的系统沙箱，除界面会话内容外还可能触及本机的增强能力与接口。因此只应安装来源完全可信的第三方增强插件；安装界面与权限清单会如实提示，能力清单用于声明与管理插件能调用哪些接口，不能替代对插件代码的信任审查。
-- 完整性保护：预装插件持续对照二进制内嵌的构建期内容摘要；第三方本地插件在安装完成时固化目录内容摘要（`install_digest`），每次调用高权限能力前重新核对磁盘内容，防止安装确认后被静默篡改提权。开发者更新本地代码后，重新执行本地覆盖安装即可刷新摘要并重新确认授权。
-- 官方在线热更新：预装插件还可通过内置公钥验签的 `plugins-manifest.json` 更新。验签通过的清单按插件 ID 与版本记录在插件记录里（`signedOfficialDigest`），高权限调用时与构建期内嵌摘要一样能证明文件来自官方发布，因此热更新后的 v2 高权限插件不需要重新走第三方安装确认。
+- 完整性保护：默认内嵌插件持续对照二进制内嵌的构建期内容摘要；第三方本地插件在安装完成时固化目录内容摘要（`install_digest`），每次调用高权限能力前重新核对磁盘内容，防止安装确认后被静默篡改提权。开发者更新本地代码后，重新执行本地覆盖安装即可刷新摘要并重新确认授权。
+- 官方在线热更新：官方插件（含默认内嵌插件与按需安装的官方插件）可通过内置公钥验签的 `plugins-manifest.json` 更新。验签通过的清单按插件 ID 与版本记录在插件记录里（`signedOfficialDigest`），高权限调用时与构建期内嵌摘要一样能证明文件来自官方发布，因此热更新后的 v2 高权限插件不需要重新走第三方安装确认。
 - 核心解耦：Monitor、KCT、规划、定时任务都运行在这套标准接口之上，关闭全部插件后核心功能仍完整可用。
 
 ## 包结构
@@ -89,8 +89,8 @@ KimiCode+ 支持本地受信增强插件。插件是运行在宿主渲染进程�
 
 - **安装期二次确认**：用户在官方设置「插件 → KimiCode+」分段点击「安装本地增强插件」，勾选任何 v2 高权限能力时，界面会给出明确风险提示，要求勾选风险确认框（请求体携带 `confirmPrivileged: true`），未确认会被核心拒绝（`400 PLUGIN_PRIVILEGED_CONFIRM_REQUIRED`）。
 - **内容摘要保护**：
-  - 预装插件：延续构建期 `plugins/registry.go` 计算的 SHA-256 摘要白名单，每次高权限调用都会重新核对磁盘内容。
-  - 官方热更新后的预装插件：内置公钥验签通过的 `plugins-manifest.json` 提供该版本的 `contentDigest`，与构建期白名单同等地通过高权限复核；清单随插件记录持久化，重启后仍有效。签名无效、版本对不上、或内置副本版本更新时，该摘要不被采信，插件退回构建期白名单校验。
+  - 默认内嵌插件：延续构建期 `plugins/catalog.go` 计算的 SHA-256 摘要白名单（`registry.go` 负责加载内嵌文件），每次高权限调用都会重新核对磁盘内容。
+  - 官方热更新后的官方插件：内置公钥验签通过的 `plugins-manifest.json` 提供该版本的 `contentDigest`，与构建期白名单同等地通过高权限复核；清单随插件记录持久化，重启后仍有效。签名无效、版本对不上、或内置副本版本更新时，该摘要不被采信，插件退回构建期白名单校验。
   - 第三方本地插件：安装落盘时计算并持久化目录内容摘要（`install_digest`），每次高权限调用前重新核对磁盘内容。若安装后文件在磁盘上被外部静默篡改，摘要失配会立即拒绝高权限调用（`403 PLUGIN_PRIVILEGE_DENIED`）；开发者修改插件源码后，重新执行本地安装即可更新摘要并重新确认授权。
 
 | 能力 | 提供内容 | 对应动作 |
@@ -111,12 +111,13 @@ KimiCode+ 支持本地受信增强插件。插件是运行在宿主渲染进程�
 | `models:read` | 可用模型列表（含供应商、能力、自适应思考、上下文/输出上限与推理强度） | `models.list` |
 | `schedule:manage` | 核心持久化定时任务引擎：任务增删改停、立即运行、运行记录与未读状态，以及 `ctx.ui.pickDirectory()` 原生工作目录选择 | `schedule.status/list/save/delete/toggle/runNow/runs/markRead/markAllRead/prefs` |
 | `commands` | 插件命令注册与跨插件调用 | `commands.register/unregister/list/invoke` |
+| `extbridge:manage` | 浏览器扩展桥接管理 | `extbridge.*`，见[能力映射](../internal/plugins/capability.go) |
 | `ui:hud` | 置顶无边框迷你监视条独立窗口（屏幕角落浮窗） | `ui.hud`（`ctx.window.openHud` / `closeHud`） |
-| `ui:floating` | 宿主顶层悬浮层挂载点（桌面宠物、账号菜单、悬浮条等） | `ctx.floating.mount()` |
-| `ui:settings-slot` | 宿主设置面板内嵌分组插槽（多账号、模型目录、缓存护盾、子代理配置等） | `ctx.settings.registerSlot()` |
-| `ui:provider-form` | 供应商表单与模型选择器增强扩展入口 | 宿主供应商/模型表单桥接 |
-| `ui:composer-toolbar` | 官方聊天输入框工具栏扩展入口 | `ctx.composerToolbar.add()` |
-| `storage:blob` | 每插件配额隔离的二进制文件存储（魔数校验、防符号链接、`os.Root` 隔离、ZIP 导入） | `storage.blob.put/get/delete/list/importZip`、`net.download` |
+| `ui:floating` | 宿主顶层悬浮层挂载点（桌面宠物、账号菜单、悬浮条等） | `ctx.ui.mount("floating", render)` |
+| `ui:settings-slot` | 宿主设置面板内嵌分组插槽（多账号、模型目录、缓存护盾、子代理配置等） | `ctx.ui.mountSettingsSlot(section, render)`（或 `ctx.ui.mount("settings-slot", render, { section })`） |
+| `ui:provider-form` | 供应商表单与模型选择器增强扩展入口 | `ctx.ui.mount("provider-form", render)` |
+| `ui:composer-toolbar` | 官方聊天输入框工具栏扩展入口 | `ctx.ui.mount("composer-toolbar", render)` |
+| `storage:blob` | 每插件配额隔离的二进制文件存储（魔数校验、防符号链接、`os.Root` 隔离、ZIP 导入） | `ctx.storage.blobs.put/get/delete/list/importZip`、`net.download` |
 | `workspace:read` | 只读 Git 工作树列表与跨会话脏文件冲突分析（自动中和外部过滤器并限制子进程组超时） | `workspace.worktrees`、`workspace.conflicts` |
 | `mcp:probe` | 主动探测单个官方 MCP 服务状态（返回与错误路径自动脱敏） | `mcp.test`（`mcp.servers` 随 `sessions:read` 提供并自动脱敏） |
 | `accounts:read` / `accounts:manage` | 多账号列表、余额查询、账号保存/切换/删除与 429 接力绑定 | `accounts.*` |
@@ -128,7 +129,7 @@ KimiCode+ 支持本地受信增强插件。插件是运行在宿主渲染进程�
 
 - **沙箱面板隔离（`executionMode: "sandbox"`）**：面板在 `sandbox="allow-scripts"`、无 `unsafe-eval` CSP 的隔离 iframe 中运行，通过 `MessageChannel` 转发 `ctx` RPC；宿主在主窗口与插件/HUD 窗口上同时注册 `will-frame-navigate` 拦截沙箱子帧外跳导航（仅允许 `about:srcdoc`）；沙箱发起 `ui.exportTextFile` 需经宿主顶层确认弹窗，`ui.copyText` 需绑定当前聚焦沙箱与可信用户手势（未满足返回 `403 PLUGIN_USER_GESTURE_REQUIRED`）。沙箱首次挂载异常触发自动回滚与熔断。
 
-- 第三方（本地文件夹或 zip）安装时提交高权限能力且未传 `confirmPrivileged: true` 会返回 `400 PLUGIN_PRIVILEGED_CONFIRM_REQUIRED`；确认后与预装插件共享同一套能力鉴权与运行时挂载点。
+- 第三方（本地文件夹或 zip）安装时提交高权限能力且未传 `confirmPrivileged: true` 会返回 `400 PLUGIN_PRIVILEGED_CONFIRM_REQUIRED`；确认后与官方插件共享同一套能力鉴权与运行时挂载点。
 - 磁盘内容摘要不匹配时，`runtime.info` 不再列出高权限能力，运行时因此不会渲染对应界面；即使插件绕过界面直接调用，Go 门禁也会返回 `403 PLUGIN_PRIVILEGE_DENIED`。
 - 停用、卸载、故障、安全模式和核心关闭都会撤销身份令牌，并同时释放该插件的网页视图、命令注册与会话订阅；这些停止路径都会结束该插件创建且仍在运行的规划线程（历史保留）。
 - `commands` 只做身份与归属校验，命令本体在插件自己的渲染上下文里执行。调用不存在的命令返回 `404 PLUGIN_COMMAND_UNKNOWN`，所属插件未运行返回 `409 PLUGIN_COMMAND_UNAVAILABLE`，不会返回伪造的成功结果。
@@ -241,73 +242,9 @@ export function renderSettings(ctx, element) {
 }
 ```
 
-```ts
-interface PluginContext {
-  plugin: { id: string; version: string; dataVersion: number; surface?: "host" | "popout"; platformLimitations?: readonly { feature: string; capability: string; message: string }[] };
-  core: { request<T>(action: string, params?: unknown): Promise<T> };
-  events: { on(name: string, listener: (payload: unknown) => void): Disposable };
-  ui: {
-    mount(slot: "sidebar" | "settings", render: (element: HTMLElement) => Disposable | void): Disposable;
-    decorate(target: "thinking" | "message", decorator: (block: HTMLElement, info: BlockInfo) => Disposable | DecorationHandle | void, options?: { includeEnhanced?: boolean }): Disposable;
-    theme(): { scheme: "light" | "dark"; tokens: Record<string, string> };
-  };
-  net: { fetch(url: string, init?: ProxyRequestInit & { credential?: string }): Promise<ProxyResponse> };
-  storage: {
-    get<T>(key: string): Promise<T | undefined>;
-    set(key: string, value: unknown): Promise<void>;
-    delete(key: string): Promise<void>;
-    list(prefix?: string): Promise<string[]>;
-  };
-  log(level: "info" | "warn" | "error", message: string): void;
-  onDispose(cleanup: () => void): void;
+查 `ctx` 的方法、可选字段和挂载参数时，以 [SDK 类型定义](../web/src/plugin-sdk/index.ts) 中的 `PluginContext`、`SlotName` 和 `SettingsSlotSection` 为准。按清单申请能力，并在使用可选接口前检查宿主是否提供。
 
-  // v2：以下字段只在授予对应能力时出现，未授权时为 undefined。
-  entry?: { add(definition: { id: string; title: string; icon?: string; open(): void | Promise<void> }): Disposable };
-  sidebarNav?: { add(definition: { id: string; title: string; icon?: string; open(): void | Promise<void> }): Disposable };
-  mainArea?: { mount(definition: { render(el: HTMLElement): Cleanup | void; mode?: "split" | "page"; width?: number; minWidth?: number; maxWidth?: number }): { setWidth(px: number): void; width(): number; dispose(): void } };
-  rightPanel?: { mount(definition: { title: string; render(el: HTMLElement): Cleanup | void }): { open(): void; close(): void; readonly open_: boolean; dispose(): void } };
-  window?: { popout(): Promise<void>; close(): Promise<void> };
-  layout?: { acquireSidebarCollapse(): Disposable };
-  sessions?: {
-    approve(input): Promise<unknown>;
-    abort(id): Promise<unknown>;
-    open(id): Promise<void>;
-    history(input): Promise<SessionHistoryPage>;
-    watch(id): Promise<{ watching: boolean; sessionId: string }>;
-    unwatch(id): Promise<{ watching: boolean; sessionId: string }>;
-  };
-  attachments?: {
-    pick(): Promise<{ files: Array<{ path: string; name: string }>; batch: string }>;
-    /** 暂存拖入的 File；返回的 batch 随 send 一起清理 */
-    stage(files: ArrayLike<File>): Promise<{ files: Array<{ path: string; name: string }>; batch: string }>;
-    /** 完整的 drop 处理器：已 preventDefault 并暂存 dataTransfer.files */
-    stageFromDrop(event: DragEvent): Promise<{ files: Array<{ path: string; name: string }>; batch: string }>;
-    release(batch: string): Promise<{ released: boolean }>;
-    send(input): Promise<unknown>;
-  };
-  browser?: { open(viewId: string, url: string): Promise<BrowserView> };
-  // BrowserView: navigate(url)、back()、forward()、reload()、openExternal()、
-  // setBounds(bounds)、show(bounds)、hide()、extract()、adapter(source, args?)、close()
-  planner?: { threads(); models(); create(input); get(id); configure(id, input); rename(id, title); send(id, text, sourceSessionId?); retry(id, revision); stop(id); approve(id, approvalId, allow); remove(id) };
-  handoff?: { preview(input): Promise<HandoffPreview>; commit(input): Promise<{ sessionId: string; created?: boolean }> };
-  models?: { list(): Promise<Array<{ id: string; name: string }>> };
-  commands?: { register(name, input?): Promise<CommandInfo>; unregister(name): Promise<boolean>; list(): Promise<CommandInfo[]>; invoke(name, args?): Promise<unknown> };
-}
-
-interface BlockInfo {
-  key: string;          // 稳定标识，不要当作正文使用
-  role?: string;        // message 目标：assistant / user
-  slot: "thinking" | "message";
-  open: boolean;        // 思考块是否展开；折叠的块不应读取或翻译
-  streaming: boolean;   // 宿主是否仍在追加内容
-  revision: number;     // 宿主越改越大；插件自己的节点不计入
-}
-
-interface DecorationHandle {
-  dispose(): void;
-  update?(info: BlockInfo): void;  // 同一元素状态变化时调用，不必重建界面
-}
-```
+装饰消息时，`BlockInfo.key` 只用于标识。折叠的思考块不应读取或翻译；流式更新按 `revision` 识别宿主变化，复用 `DecorationHandle.update`，卸载时调用 `dispose`。
 
 `thinking` 默认装饰官方聊天的思考块。传入 `{ includeEnhanced: true }` 后，也会收到同屏会话与本地规划面板公开的思考块。增强思考块是带 `data-ekdp-thinking` 的 `<details>`，正文容器带 `data-ekdp-thinking-body`，原始文本保存在其 `data-ekdp-thinking-source` 属性。块在 Shadow DOM 内时，插件样式需挂到对应根节点。KCT 在这两处仅于用户点击「翻译」后发送正文。
 
@@ -341,7 +278,7 @@ await ctx.core.request("credentials.delete", { name: "translator" });
 - v2 的挂载点、网页视图、侧栏引用和命令注册都登记在插件作用域里：停用一个插件只释放它自己的资源，其他插件继续工作。
 - 主聊天区的分栏和整页挂载共用一个位置。同一时间只保留一个插件界面。打开新的挂载会先释放前一个界面，关闭已被替换的旧句柄不会影响当前挂载。当前挂载关闭后，官方聊天节点回到原位置。
 - 停用时按相反顺序释放：先跑 `activate` 返回的清理和各个 `Disposable`，再移除分栏容器、右面板标签与入口按钮，最后撤销身份令牌。已实测停用后页面与启用前逐项一致（分栏、面板、侧栏折叠、入口都不残留）。
-- `ctx.planner.threads()` / `ctx.planner.models()` 是只读发现，不受设置里旧的「规划」附加功能开关影响；该开关只管冻结的内置规划界面。其余 `planner.*` 动作同样走插件自己的授权，不读写那套界面状态。
+- `ctx.planner.threads()` / `ctx.planner.models()` 是只读发现，不受旧 `features.planner` 存储键影响；该键仅保留存储兼容，不再有界面开关。
 - 规划线程归属创建它的插件。`planner.configure/send/retry/stop/approve/delete` 只对**同一插件**创建的线程生效；拿其他插件的线程 ID 调用会返回「规划线程不属于该插件」，内置线程（`pluginOwner` 为空）同样如此。`planner.get`/`threads`/`models` 不受此限制，插件仍能看到列表里的每个线程。
 - `ctx.entry` 注册的是一个"可打开标签类型"，同一份定义注入三处：会话信息的「可打开」分组（`.sit-available`）、右侧面板的可打开列表（`.pt-body .pl`），以及右侧面板标签栏的 `+` 下拉菜单（当前基线 1.4.2 经主进程 `browser-overlay` IPC 同步并补齐图标）。入口行与官方同行保持一致；`icon` 是画进官方图标槽的单条 SVG path（`viewBox="0 0 24 24"`），不传则保留官方模板图标。
 - 1.4.2 里右侧面板主文档列表只有 `.pt-body .pl`（计划里写的 `.pt-body .sit` 和 `.panel-add-menu` 保留兼容分支）；`+` 下拉本身由独立的 `browser-overlay.html` 渲染，由宿主引导脚本在主进程拦截 `kimi:browser-overlay-open` / `kimi:browser-overlay-rendered` / `kimi:browser-overlay-activate` 同步条目与点击调用。1.3.7 及更早版本的同类行为见 `docs/VALIDATION.md`。
@@ -385,8 +322,8 @@ const response = await ctx.net.fetch("https://api.example.com/v1/chat", {
 
 - 安装后插件**保持停用**，确认能力后再启用。
 - 停用、卸载、安全模式、核心关闭都会立即撤销身份令牌。
-- 卸载会删除插件文件与私有存储，并写下墓碑记录：**预装插件被卸载后不会自动恢复**（可通过 `restore` 接口显式恢复）。
-- 预装插件在首次运行时释放到 `<dataDir>/plugins/<id>/`；已存在且未卸载的目录在版本相同或更新时保持不变（手工修改不会被每次启动冲掉），当二进制内嵌版本严格高于已安装版本时会自动平滑升级文件，同时保留原有授权、启用意图和私有存储。
+- 卸载会删除插件文件与私有存储，并写下墓碑记录：**默认内嵌插件被卸载后不会自动恢复**（可通过 `restore` 接口显式恢复）。
+- 默认内嵌插件（`agent-config`、`kct`、`model-config`、`monitor`）在首次运行时释放到 `<dataDir>/plugins/<id>/`，首次释放默认启用；其余官方插件经签名通道按需安装，核心落盘后为停用状态，界面可在安装确认后调用 enable。已存在且未卸载的目录在版本相同或更新时保持不变（手工修改不会被每次启动冲掉），当二进制内嵌版本严格高于已安装版本时会自动平滑升级文件，同时保留原有授权、启用意图和私有存储。
 - 插件异常（清单损坏、入口缺失）会被标记为 `CORRUPT` 并记录活动；**不会删除用户文件**。
 
 ## HTTP 接口
@@ -412,18 +349,19 @@ const response = await ctx.net.fetch("https://api.example.com/v1/chat", {
 | POST | `/enhance/v1/plugins/{id}/enable` | 启用，响应含 `token`。 |
 | POST | `/enhance/v1/plugins/{id}/disable` | 停用并撤销令牌。 |
 | POST | `/enhance/v1/plugins/{id}/uninstall` | 卸载并写墓碑。 |
-| POST | `/enhance/v1/plugins/{id}/restore` | 清除用户卸载留下的墓碑并重新释放二进制内嵌副本，用于「恢复预装插件」。已安装时返回 `409 PLUGIN_ALREADY_INSTALLED`；这不是预装插件时返回 `404 PLUGIN_NOT_BUNDLED`。恢复后仍是停用状态，需再调用 enable。 |
+| POST | `/enhance/v1/plugins/{id}/restore` | 清除用户卸载留下的墓碑并重新释放二进制内嵌副本，用于「恢复预装插件」（仅默认内嵌的四个官方插件有内嵌副本）。已安装时返回 `409 PLUGIN_ALREADY_INSTALLED`；没有内嵌副本时返回 `404 PLUGIN_NOT_BUNDLED`。恢复后仍是停用状态，需再调用 enable。 |
 | POST | `/enhance/v1/plugins/{id}/force-enable` | body 必须为 `{confirm: true}`，否则 `400 PLUGIN_FORCE_CONFIRM_REQUIRED`。仅用于绕过宿主编译版本不在 `hostVersions` 内的门禁（`409 PLUGIN_INCOMPATIBLE`）：用户确认风险后强制启用，不是故障恢复手段。 |
-| GET | `/enhance/v1/plugins/updates` | 官方预装插件在线更新快照：`state`（`idle`/`checking`/`ready`/`error`）、`checkedAt`、`source`、`availableCount` 与按插件 ID 索引的 `items`（当前/最新版本、`updateAvailable`、`canApply`、`cannotApplyReason`、`needsConsent`、`addedCapabilities`、`addedPrivileged`、`minCoreVersion`、`hostCompatible`、`publishedAt`、`releaseNotes`）。 |
+| GET | `/enhance/v1/plugins/updates` | 官方插件在线更新快照：`state`（`idle`/`checking`/`ready`/`error`）、`checkedAt`、`source`、`availableCount` 与按插件 ID 索引的 `items`（当前/最新版本、`updateAvailable`、`canApply`、`cannotApplyReason`、`needsConsent`、`addedCapabilities`、`addedPrivileged`、`minCoreVersion`、`hostCompatible`、`publishedAt`、`releaseNotes`；未安装的官方插件条目另含 `installed`、`installAvailable`、`defaultInstalled`、`requiresCoreUpdate`）。 |
 | POST | `/enhance/v1/plugins/updates/check` | body 可省略；重新从 `plugins-latest` 通道拉取并验签清单，按 CNB 优先、GitHub 兜底换源。返回同一份 `UpdateStatus`。 |
 | POST | `/enhance/v1/plugins/{id}/update` | body `{expectedVersion?, confirmCapabilities?, confirmPrivileged?}`。校验内置公钥签名、`minCoreVersion` 与能力差异后热替换插件文件；能力扩权需 `confirmCapabilities: true`，新增高权限能力还需 `confirmPrivileged: true`。`expectedVersion` 与最新版本不符时拒绝，避免装进更新的包。 |
+| POST | `/enhance/v1/plugins/{id}/install-official` | 按签名目录首次安装未安装的官方插件，与 `/update` 共用应用流程；核心落盘后保持停用，界面在用户确认安装后可再调用 enable。 |
 | GET | `/enhance/v1/plugins/{id}/activity` | 活动记录，分页，已脱敏。 |
 | GET | `/enhance/v1/kct/migration` | 独立版 KCT 的迁移状态，只含公共设置，按 `plugins:read` 授权。 |
 | POST | `/enhance/v1/kct/migration/confirm` | 用户确认后停用独立版加载器并迁移公共设置，按 `plugins:write` 授权。 |
 
-## 官方预装插件独立在线更新
+## 官方插件独立在线更新
 
-从 `v0.2.8` 起，四个预装插件（`kimicode-plus.monitor`、`kimicode-plus.kct`、`kimicode-plus.planner`、`kimicode-plus.scheduler`）可以脱离主程序单独发版并热更新，不重装核心、不重启 Kimi Code。
+从 `v0.2.8` 起，默认内嵌的四个基础官方插件（`kimicode-plus.monitor`、`kimicode-plus.kct`、`kimicode-plus.model-config`、`kimicode-plus.agent-config`）与按需安装的其余官方插件都可以脱离主程序单独发版并热更新，不重装核心、不重启 Kimi Code。核心首次运行释放这四个内嵌快照并默认启用；其余 17 个官方插件通过签名通道按需安装，核心落盘后保持停用，界面在用户确认安装后可自动启用；已卸载的官方插件不会自动重装，可在「未安装」中重新安装或恢复默认内嵌副本。
 
 ### 通道与来源
 
@@ -473,7 +411,7 @@ go run ./cmd/plugin-release package --out dist/plugins-release \
 go run ./cmd/plugin-release verify --dir dist/plugins-release
 ```
 
-`package` 按 `plugins/embed.go` 的内嵌集合打包并签名。插件可在 `plugin.json` 中用 `minCoreVersion`（`vX.Y.Z`）指定最低核心版本，省略时使用 `--min-core`。`verify` 用内置公钥反向校验签名、每个压缩包的 SHA-256 与目录内容摘要。`.github/workflows/release-plugins.yml` 在推送 `plugin-*` 标签或手动触发时执行上述两步。工作流先上传各版本化 `*.zip` 到 GitHub `plugins-latest`，再同步 CNB 镜像，最后替换 GitHub 上的 `plugins-manifest.json`。发布前还会校验 `plugins/monitor/` 与 `plugins/monitor-src/` 打包结果一致，避免把旧 `renderer.js` 签出去。
+`package` 按 `plugins/` 目录的官方插件集合打包并签名（须与 `plugins/catalog.go` 的官方目录一致）。插件可在 `plugin.json` 中用 `minCoreVersion`（`vX.Y.Z`）指定最低核心版本，省略时使用 `--min-core`。`verify` 用内置公钥反向校验签名、每个压缩包的 SHA-256 与目录内容摘要。`.github/workflows/release-plugins.yml` 在推送 `plugin-*` 标签或手动触发时执行上述两步。工作流先上传各版本化 `*.zip` 到 GitHub `plugins-latest`，再同步 CNB 镜像，最后替换 GitHub 上的 `plugins-manifest.json`。发布前还会校验 `plugins/monitor/` 与 `plugins/monitor-src/` 打包结果一致，避免把旧 `renderer.js` 签出去。
 
 ## 安装包校验
 
@@ -493,11 +431,11 @@ go run ./cmd/plugin-release verify --dir dist/plugins-release
 - 凭据的保存与删除（只记名字，不记值）
 - 插件自己通过 `ctx.log` 输出的日志
 
-## 预装适配插件
+## 默认内嵌适配插件
 
 ### Monitor（`kimicode-plus.monitor`）
 
-`plugins/monitor/` 按上游 `bfjnbvf/kimi-code-monitor@1d529f0b` 桌面客户端版复刻界面、Rive 蓝球形象与交互（构建源码位于 `plugins/monitor-src/`），数据全部来自核心插件接口；核心不再有任何内置 Monitor 界面或私有动作。
+`plugins/monitor/` 按[清单中 `upstream` 指定的版本](../plugins/monitor/plugin.json)复刻桌面客户端界面、Rive 蓝球形象与交互（构建源码位于 `plugins/monitor-src/`），数据全部来自核心插件接口；核心不再有任何内置 Monitor 界面或私有动作。
 
 | 项 | 实际内容 |
 |---|---|
@@ -511,7 +449,7 @@ go run ./cmd/plugin-release verify --dir dist/plugins-release
 
 ### 定时任务（`kimicode-plus.scheduler`）
 
-`plugins/scheduler/` 为预装、默认关闭的官方 v2 功能插件，调度引擎持久化在核心 `internal/scheduler`。
+`plugins/scheduler/` 为按需安装的官方 v2 功能插件，调度引擎持久化在核心 `internal/scheduler`。
 
 - 入口与页面：`ui:sidebar-nav` 在左侧栏“新建会话”下方注入“定时任务”，点击在主聊天区（`ui:main-area` `mode: "page"`）打开任务与运行记录页；`ui:entry` 在会话信息与右侧面板提供当前会话绑定的任务视图。
 - 调度与安全：支持单次、预设、每日多时刻和自定义间隔/周几，错过运行默认合并补跑一次（可改为跳过）；支持新开会话与绑定会话投递；无人值守出现审批请求时不自动批准，标记为“等待批准”并保留未读提醒；卸载时可选择保留或一并删除已创建的任务数据。
@@ -588,14 +526,14 @@ export async function activate(ctx) {
 
 安装时在权限确认界面勾选对应能力并确认高权限风险提示，启用即可生效。
 
-### 预装适配示例（`plugins/kct/`）
+### 默认内嵌适配示例（`plugins/kct/`）
 
 `plugins/kct/` 是完整 v1 适配示例（移植自 MIT 许可的 `https://github.com/wssz527/kimi-cot-translate`）：装饰思考块、分段与码块保护、三种翻译服务、`credentials:` 注入与私有存储缓存。它同时演示了「插件被宿主门禁拦住」的场景：独立版 KCT 的后台加载器仍在时，它的启用会被核心以 `PLUGIN_MIGRATION_REQUIRED` 拒绝。
 
 构建与验证：
 
 ```bash
-go build ./...            # 核心与预装插件嵌入
+go build ./...            # 核心与默认内嵌插件嵌入
 go test ./internal/plugins/...
 cd web && npm run typecheck && npm test
 ```

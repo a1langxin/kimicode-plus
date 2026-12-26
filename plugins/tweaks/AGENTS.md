@@ -10,8 +10,7 @@
 ## 所有权与禁区
 
 - 维护本目录及独立源树 `plugins/tweaks-src/`。源树、测试与构建脚本放在发行目录外，构建输出为自包含的 `renderer.js`。
-- 严禁修改官方 Kimi Code 安装包或侵入核心业务运行时；改版按[五项同步](../AGENTS.md#插件改版的五项同步)交接。
-- [`internal/pluginpackage.IsRuntimeFile`](../../internal/pluginpackage/files.go#L8) 排除 `AGENTS.md` 与 `RELEASE_NOTES.md`。两份文档不进入官方 `ContentDigest` 和 ZIP 文件集合。
+- 严禁修改官方 Kimi Code 安装包或侵入核心业务运行时；改版按[五项同步](../AGENTS.md#插件改版的五项同步)交接，运行时文件、摘要与 ZIP 归档范围见该处第 2 项。
 
 ## 契约与跨层耦合
 
@@ -31,3 +30,5 @@ go test ./plugins -run '^TestOfficialCatalogMatchesCurrentPluginPackages$' -coun
 go test ./internal/plugins -run '^TestStorageRequiresTheStorageGrant$' -count=1
 (cd web && npm run test:build && node --test .test-build/web/tests/plugin-tweaks-v2.test.js && node --test --test-name-pattern='^tweaks ' .test-build/web/tests/plugin-pet-relay-cockpit.test.js)
 ```
+
+套件根目录的 `测试文件夹/` 可随时整目录删除。正式代码、文档、构建、测试及恢复流程不得依赖其中已有的文件。长期保留的材料必须移出，程序按需自行创建目录。
