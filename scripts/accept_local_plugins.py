@@ -12,6 +12,7 @@ UPDATE_ENTRIES = {
     'kimipp.skills': {'renderer': 'renderer.js'},
     'kimipp.token-budget-reminder': {'renderer': 'renderer.js'},
     'kimipp.hooks': {'renderer': 'renderer.js'},
+    'kimipp.session-title': {'renderer': 'renderer.js', 'settings': 'settings.js'},
 }
 
 
