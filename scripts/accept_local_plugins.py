@@ -13,6 +13,7 @@ UPDATE_ENTRIES = {
     'kimipp.token-budget-reminder': {'renderer': 'renderer.js'},
     'kimipp.hooks': {'renderer': 'renderer.js'},
     'kimipp.session-title': {'renderer': 'renderer.js', 'settings': 'settings.js'},
+    'kimipp.table-preview': {'renderer': 'renderer.js'},
 }
 
 
@@ -27,7 +28,8 @@ def install_enabled(core, root, manifest):
     assert core.request(base + '/enable', {})['state'] == 'ENABLED'
     if manifest['id'] in UPDATE_ENTRIES:
         assert manifest['entry'] == UPDATE_ENTRIES[manifest['id']]
-        for entry in manifest['entry'].values():
+        extra_files = ['assets/core.mjs'] if manifest['id'] == 'kimipp.session-title' else []
+        for entry in [*manifest['entry'].values(), *extra_files]:
             asset = core.request(base + '/assets/' + entry)
             assert asset['version'] == manifest['version']
             assert asset['source'].encode('utf-8') == (root / entry).read_bytes()

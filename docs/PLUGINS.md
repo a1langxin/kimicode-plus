@@ -307,6 +307,7 @@ const response = await ctx.net.fetch("https://api.example.com/v1/chat", {
 - 主机必须在清单里逐个列出。URL 不能内嵌凭据。
 - 不跟随重定向。3xx 会连同 `redirectTo` 一起返回，需要时由插件显式重试，目标主机同样要过白名单。
 - 响应体上限 8 MiB，请求体上限 1 MiB，`Set-Cookie` 会被剥掉。
+- 单次请求超时固定为 30 秒（Go 代理 `proxyTimeout = 30 * time.Second`），超时按网络错误失败返回；长耗时上游任务应放到后台服务处理并快速响应，插件侧超时阈值不宜超过 30 秒。
 - 凭据明文只在 Go 侧读取一次并拼进出站请求头；返回值、活动记录和错误文案都不含明文。凭据库锁定时返回 `PLUGIN_CREDENTIAL_LOCKED`（HTTP 423），需要先在插件详情页的凭据区域（或核心凭据接口）解锁并配置。
 
 ## 生命周期
